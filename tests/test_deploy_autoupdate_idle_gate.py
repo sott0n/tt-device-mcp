@@ -350,6 +350,45 @@ def test_a_device_op_after_the_job_ended_is_waited_out_before_the_install(tmp_pa
     assert trace.index("op-cleared") < next(i for i, t in enumerate(trace) if t.startswith("restart")), trace
 
 
+def test_a_quiet_gap_after_the_job_shorter_than_the_brokers_pre_gate_reads_is_not_the_gates_end(tmp_path):
+    """After the job ends the broker reads the PCIe counts and the tenant heartbeats with no child and no lock; the
+    gate's lock comes after. Six quiet polls (12 s, the reads' span) are no reason to install."""
+    lock = tmp_path / "device-op.lock"
+    events = {
+        3: _health(tmp_path, "PREEMPTING 50s"),
+        4: f"{_job_ends(tmp_path)}; rm -f {tmp_path / 'kid'}",
+        10: f"echo \"$$ gate\" > {lock}; echo gate-took-lock >> {tmp_path / 'trace'}",
+        40: f"rm -f {lock}; echo op-cleared >> {tmp_path / 'trace'}",
+    }
+    done, trace, hold, _ = _preemptable_box(tmp_path, "true", events=events)
+    assert done.returncode == 0, done.stderr
+    assert "gate-took-lock" in trace, "the lap went on to the install before the gate took its lock"
+    assert (
+        trace.index("gate-took-lock")
+        < trace.index("op-cleared")
+        < next(i for i, t in enumerate(trace) if t.startswith("restart"))
+    ), trace
+    assert any(t.startswith("restart held") for t in trace), trace
+    assert not _log(tmp_path), "an applying lap logs no deferral"
+
+
+def test_the_hold_is_written_afresh_at_each_poll_of_the_post_job_wait(tmp_path):
+    """The broker drops a hold older than DISPATCH_HOLD_MAX_SEC, less than the post-job wait can last."""
+    marker = f"echo job-ended >> {tmp_path / 'trace'}"
+    events = {
+        3: _health(tmp_path, "PREEMPTING 50s"),
+        4: f"{_job_ends(tmp_path)}; {marker}",
+        30: f"rm -f {tmp_path / 'kid'}",
+    }
+    extra = 'N=0; au_now() { N=$((N+1)); printf -v "$1" %s $((1000000000 + N)); }\n'
+    done, trace, hold, _ = _preemptable_box(tmp_path, "true", events=events, extra=extra)
+    assert done.returncode == 0, done.stderr
+    waits = trace[trace.index("job-ended") :]
+    stamps = {t.split()[-1] for t in waits if t.startswith("sleep 2 held ")}
+    assert len(stamps) > 5, f"the hold was not rewritten during the post-job wait: {waits}"
+    assert not _log(tmp_path), "an applying lap logs no deferral"
+
+
 @pytest.mark.parametrize("op", ["children", "lock"])
 def test_a_post_job_gate_outliving_the_cap_releases_the_hold_and_defers(tmp_path, op):
     """Each au_now reading is 100 s on: the gate is still running past POST_GATE_SEC from the job's end."""
@@ -363,6 +402,7 @@ def test_a_post_job_gate_outliving_the_cap_releases_the_hold_and_defers(tmp_path
 
 
 def test_the_handover_waits_cover_the_brokers_grace_and_the_idle_command_is_bounded():
+    from tt_device_mcp.server import JOB_END_HEARTBEAT_READ_SEC, PCIE_SNAPSHOT_TIMEOUT_SEC
     from tt_device_mcp.constants import (
         DEVICE_RESET_TIMEOUT_SEC,
         FABRIC_CHECK_TIMEOUT_SEC,
@@ -377,6 +417,9 @@ def test_the_handover_waits_cover_the_brokers_grace_and_the_idle_command_is_boun
     )
     assert poll * end >= PREEMPT_GRACE_SEC + PREEMPT_KILL_GRACE_SEC
     assert cap >= DEVICE_RESET_TIMEOUT_SEC + FABRIC_CHECK_TIMEOUT_SEC + 32 * FULL_CHECK_PER_CHIP_SEC
+    quiet = int(re.search(r"^QUIET_POLLS=(\d+)", text, re.M).group(1))
+    # The broker's pre-gate reads run with no child and no lock: the quiet window is at least twice their span.
+    assert quiet * poll >= 2 * (PCIE_SNAPSHOT_TIMEOUT_SEC + JOB_END_HEARTBEAT_READ_SEC)
     assert "IDLE_CMD_TIMEOUT=15\n" in text and 'timeout -k 2 "$IDLE_CMD_TIMEOUT" bash -c "$IDLE_CMD"' in text
 
 

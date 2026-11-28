@@ -340,8 +340,10 @@ job log, so every "installed" claim below is verified, not assumed.
   otherwise releases the hold and defers. The job has ended when no job scope or device holder is
   left, whatever broker children remain: the broker's post-job gate (probe children, a device op
   under the device-op lock) and, after a SIGKILL, its kill reset run next. The lap waits them out
-  under the hold, until the broker is quiet (no child, no device op, no reset scope) for three
-  polls, and for at most 936 s from the job's end (a kill reset, `DEVICE_RESET_TIMEOUT_SEC` 600 plus
+  under the hold, rewriting it at each poll (the broker drops one older than 900 s), until the broker
+  is quiet (no child, no device op, no reset scope) for ten polls, at least 20 s, twice the 5 s each
+  of the PCIe-count and tenant-heartbeat reads it makes with no child and no lock before the gate
+  takes the device-op lock, and for at most 936 s from the job's end (a kill reset, `DEVICE_RESET_TIMEOUT_SEC` 600 plus
   60 s for its kill, then the full check with fabric, `FABRIC_CHECK_TIMEOUT_SEC` 180 plus 3 s a
   chip on 32 chips); past that it releases the hold and defers, restarting nothing over an op (I7).
   The lap then goes on through the I23 bar and the last look below. The
