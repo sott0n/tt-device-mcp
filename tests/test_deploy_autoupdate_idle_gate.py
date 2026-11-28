@@ -351,14 +351,14 @@ def test_a_device_op_after_the_job_ended_is_waited_out_before_the_install(tmp_pa
 
 
 def test_a_quiet_gap_after_the_job_shorter_than_the_brokers_pre_gate_reads_is_not_the_gates_end(tmp_path):
-    """After the job ends the broker reads the PCIe counts and the tenant heartbeats with no child and no lock; the
-    gate's lock comes after. Six quiet polls (12 s, the reads' span) are no reason to install."""
+    """After the job ends the broker ends leftover processes and reads the PCIe counts and the tenant heartbeats with
+    no child and no lock; the gate's lock comes after. Twelve quiet polls (24 s, that span) are no reason to install."""
     lock = tmp_path / "device-op.lock"
     events = {
         3: _health(tmp_path, "PREEMPTING 50s"),
         4: f"{_job_ends(tmp_path)}; rm -f {tmp_path / 'kid'}",
-        10: f"echo \"$$ gate\" > {lock}; echo gate-took-lock >> {tmp_path / 'trace'}",
-        40: f"rm -f {lock}; echo op-cleared >> {tmp_path / 'trace'}",
+        16: f"echo \"$$ gate\" > {lock}; echo gate-took-lock >> {tmp_path / 'trace'}",
+        50: f"rm -f {lock}; echo op-cleared >> {tmp_path / 'trace'}",
     }
     done, trace, hold, _ = _preemptable_box(tmp_path, "true", events=events)
     assert done.returncode == 0, done.stderr
@@ -408,6 +408,8 @@ def test_the_handover_waits_cover_the_brokers_grace_and_the_idle_command_is_boun
         FULL_CHECK_PER_CHIP_SEC,
         PREEMPT_GRACE_SEC,
         PREEMPT_KILL_GRACE_SEC,
+        SURVIVOR_KILL_WAIT_SEC,
+        SURVIVOR_TERM_GRACE_SEC,
     )
     from tt_device_mcp.server import JOB_END_HEARTBEAT_READ_SEC, PCIE_SNAPSHOT_TIMEOUT_SEC
 
@@ -418,8 +420,9 @@ def test_the_handover_waits_cover_the_brokers_grace_and_the_idle_command_is_boun
     assert poll * end >= PREEMPT_GRACE_SEC + PREEMPT_KILL_GRACE_SEC
     assert cap >= DEVICE_RESET_TIMEOUT_SEC + FABRIC_CHECK_TIMEOUT_SEC + 32 * FULL_CHECK_PER_CHIP_SEC
     quiet = int(re.search(r"^QUIET_POLLS=(\d+)", text, re.M).group(1))
-    # The broker's pre-gate reads run with no child and no lock: the quiet window is at least twice their span.
-    assert quiet * poll >= 2 * (PCIE_SNAPSHOT_TIMEOUT_SEC + JOB_END_HEARTBEAT_READ_SEC)
+    # What the broker does with no child and no lock before its post-job gate: the quiet window outlasts it.
+    pre_gate = SURVIVOR_TERM_GRACE_SEC + SURVIVOR_KILL_WAIT_SEC + PCIE_SNAPSHOT_TIMEOUT_SEC + JOB_END_HEARTBEAT_READ_SEC
+    assert quiet * poll > pre_gate
     assert "IDLE_CMD_TIMEOUT=15\n" in text and 'timeout -k 2 "$IDLE_CMD_TIMEOUT" bash -c "$IDLE_CMD"' in text
 
 

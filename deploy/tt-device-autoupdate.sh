@@ -691,10 +691,11 @@ busy_gate() {  # <where>
 # releases the hold and defers with no preempt. Counted in polls, about POLL_SEC apart.
 # The job is gone when no job scope or device holder is left, not when no broker child is: the broker
 # then runs its post-job gate (probe children, a device op under the device-op lock) and, after a
-# SIGKILL, a kill reset. Before the gate takes the device-op lock the broker reads, in threads with no
-# child and no lock, the PCIe counts (PCIE_SNAPSHOT_TIMEOUT_SEC, 5 s) and the tenant heartbeats
-# (JOB_END_HEARTBEAT_READ_SEC, 5 s): up to 10 s that looks quiet. The lap waits that out under the hold
-# until the broker has been quiet for QUIET_POLLS polls (each at least POLL_SEC: 20 s, twice those reads),
+# SIGKILL, a kill reset. Before the gate takes the device-op lock the broker, with no child and no
+# lock, ends the job's leftover processes (SURVIVOR_TERM_GRACE_SEC, then SURVIVOR_KILL_WAIT_SEC after a
+# SIGKILL) and reads the PCIe counts (PCIE_SNAPSHOT_TIMEOUT_SEC) and the tenant heartbeats
+# (JOB_END_HEARTBEAT_READ_SEC), a span that looks quiet. The lap waits it out under the hold
+# until the broker has been quiet for QUIET_POLLS polls (each at least POLL_SEC, more than that span),
 # and for at most POST_GATE_SEC from the job's end: past it the hold is released and the
 # lap defers, never restarting over an op (I7). POST_GATE_SEC is a kill reset, DEVICE_RESET_TIMEOUT_SEC (600)
 # and 60 s for its kill, then the full check with fabric, FABRIC_CHECK_TIMEOUT_SEC (180) plus
@@ -703,7 +704,7 @@ POLL_SEC=2
 START_POLLS=15   # the preempt starts about 10 s after the hold; defer if it has not by ~30 s
 END_POLLS=50     # then the job ends within the broker's grace (60 s) and kill grace (10 s): ~100 s
 POST_GATE_SEC=936
-QUIET_POLLS=10
+QUIET_POLLS=15
 await_handover() {
     local started=0 polls=0 quiet=0 gone="" now
     while :; do
