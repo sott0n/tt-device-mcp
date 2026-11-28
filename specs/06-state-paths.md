@@ -322,7 +322,7 @@ Behavior).
 | `TTDEV_VALIDATOR_REPO`, `TTDEV_VALIDATOR_SHA`, `TTDEV_VALIDATOR_TOOLCHAIN`, `TTDEV_VALIDATOR_TARGET`, `TTDEV_VALIDATOR_BIN_REL`, `TTDEV_VALIDATOR_DESCRIPTOR_REL`, `TTDEV_VALIDATOR_PATCHES` | `deploy/fabric-validator.pin` | Validator build pin (repo, SHA, toolchain, target, artifact paths, patches) |
 | `TTDEV_DISPATCH_TARGET`, `TTDEV_DISPATCH_BIN_REL`, `TTDEV_PREJOB_DISPATCH_TARGET`, `TTDEV_PREJOB_DISPATCH_BIN_REL` | pin file | Dispatch-probe build targets/artifacts |
 | `TTDEV_DISPATCH_BIN` | validator `distributed_program_dispatch` | Fabric-check dispatch stage binary (run once per 8-chip PCI bridge, 03 I117) |
-| `TTDEV_DISPATCH_TIMEOUT` | 90 | Fabric-check dispatch stage timeout (per run) |
+| `TTDEV_DISPATCH_TIMEOUT` | 90 | Fabric-check dispatch stage timeout, shared by all its runs |
 | `TTDEV_DISPATCH_OP_TIMEOUT` | 25 | `TT_METAL_OPERATION_TIMEOUT_SECONDS` for the dispatch stage |
 | `TTDEV_DISPATCH_RUNTIME_ROOT`, `TTDEV_DISPATCH_CACHE` | validator `current/`, broker cache | Runtime root/cache for the pre-job dispatch probe (src, server.py) |
 | `TTDEV_ETH_CHECK_PYTHON` | unset (validator env, then fallbacks) | Interpreter for the eth probe (src) |

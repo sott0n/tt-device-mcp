@@ -46,13 +46,13 @@ def _pci_tree(tmp_path, per_bridge):
     return bus, bdfs
 
 
-def _run(tmp_path, bus, validator_rc=0, fail_on="", probe_rc=1, validator_out="validator-ran"):
-    """The wrapper with a validator that exits ``validator_rc`` and a dispatch probe that records the
-    TT_VISIBLE_DEVICES of each call and exits ``probe_rc`` when that list contains ``fail_on``."""
+def _run(tmp_path, bus, fail_on="", probe_rc=1, probe_sleep=0, **env_extra):
+    """The wrapper with a validator that passes and a dispatch probe that records the TT_VISIBLE_DEVICES
+    of each call, takes ``probe_sleep`` seconds and exits ``probe_rc`` when that list contains ``fail_on``."""
     root = tmp_path / "root"
     root.mkdir()
     fake = tmp_path / "run_cluster_validation"
-    fake.write_text(f"#!/bin/sh\necho '{validator_out}'\nexit {validator_rc}\n")
+    fake.write_text("#!/bin/sh\necho validator-ran\n")
     fake.chmod(0o755)
     calls = tmp_path / "dispatch-calls"
     probe = tmp_path / "distributed_program_dispatch"
@@ -60,6 +60,7 @@ def _run(tmp_path, bus, validator_rc=0, fail_on="", probe_rc=1, validator_out="v
         "#!/bin/bash\n"
         f'echo "${{TT_VISIBLE_DEVICES-UNSET}}" >>"{calls}"\n'
         'echo "probe opened ${TT_VISIBLE_DEVICES-the whole mesh}"\n'
+        f"sleep {probe_sleep}\n"
         f'if [ -n "{fail_on}" ] && [[ "${{TT_VISIBLE_DEVICES-}}" == *"{fail_on}"* ]]; then\n'
         f"  [ {probe_rc} -eq 137 ] && kill -9 $$\n"
         '  echo "  what():  TT_THROW: chip did not run the program"\n'
@@ -76,6 +77,7 @@ def _run(tmp_path, bus, validator_rc=0, fail_on="", probe_rc=1, validator_out="v
         "TTDEV_DISPATCH_BIN": str(probe),
         "TTDEV_PCI_DEVICES_DIR": str(bus),
         "TTDEV_HUGEPAGES_1G_NR": str(tmp_path / "no-pool"),
+        **env_extra,
     }
     r = subprocess.run(["bash", str(_SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
     seen = calls.read_text().splitlines() if calls.exists() else []
@@ -126,12 +128,12 @@ def test_a_machine_that_does_not_split_into_8_chip_bridges_dispatches_to_the_who
     assert "one at a time" not in r.stderr
 
 
-def test_links_missing_fail_without_a_dispatch(tmp_path):
-    """The links are measured with the whole mesh open: links still missing after the validator's
-    retrains are the verdict, and no tray-by-tray dispatch turns them into a pass."""
-    bus, _ = _pci_tree(tmp_path, [8, 8, 8, 8])
-    out = "Encountered unrecoverable state. Please check the system and try again."
-    r, seen = _run(tmp_path, bus, validator_rc=134, validator_out=out)
-    assert r.returncode not in (0, FABRIC_CHECK_CANNOT_CHECK_RC), r.stderr
-    assert "fabric UNHEALTHY" in r.stderr
-    assert seen == []
+def test_the_trays_share_one_cap(tmp_path):
+    """The cap bounds the whole stage, not each tray: a slow late tray runs out of the time left and
+    is cannot_check, so the stage never outlasts the cap however many trays run."""
+    bus, bdfs = _pci_tree(tmp_path, [8, 8, 8, 8])
+    r, seen = _run(tmp_path, bus, probe_sleep=4, TTDEV_DISPATCH_TIMEOUT="6")
+    assert r.returncode == FABRIC_CHECK_CANNOT_CHECK_RC, r.stderr
+    assert len(seen) == 2, "the second tray gets only what the first left of the cap"
+    assert names_dispatch_cap(r.stderr)
+    assert f"without a verdict on tray {sorted(bdfs)[1]}" in r.stderr

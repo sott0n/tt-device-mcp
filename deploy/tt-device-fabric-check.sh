@@ -146,14 +146,19 @@ save_to_last() {
 # (tenstorrent-hugepages.service), after the hugetlbfs mount is up with 0 pages. A validator run then
 # dies with "Failed to pin pages for hugepage" having tested no link, so say why without running it.
 # An unreadable pool, or no function that needs a page, waits for nothing (as the broker's own check).
+# The same walk groups the functions by PCI host bridge (a tray) for the dispatch stage below.
 HP_NR="${TTDEV_HUGEPAGES_1G_NR:-/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages}"
 PCI_DEVICES="${TTDEV_PCI_DEVICES_DIR:-/sys/bus/pci/devices}"
 hp_need=0
+declare -A tray=()
+no_tray=""
 for fn in "$PCI_DEVICES"/*; do
     [ "$(cat "$fn/vendor" 2>/dev/null)" = "0x1e52" ] || continue
     if [ ! -e "$fn/iommu_group" ] || [ "$(cat "$fn/iommu_group/type" 2>/dev/null)" = "identity" ]; then
         hp_need=$((hp_need + 1))
     fi
+    root="$(readlink -f "$fn" | sed -n 's#.*/\(pci[0-9a-f]\{4\}:[0-9a-f]\{2\}\)/.*#\1#p')"
+    if [ -n "$root" ]; then tray[$root]="${tray[$root]:+${tray[$root]},}${fn##*/}"; else no_tray=1; fi
 done
 hp_have="$(cat "$HP_NR" 2>/dev/null)"
 if [ "$hp_need" -gt 0 ] && [[ "$hp_have" =~ ^[0-9]+$ ]] && [ "$hp_have" -lt "$hp_need" ]; then
@@ -318,38 +323,36 @@ DOUT="$(mktemp)" || cannot_check "cannot create a temp file for the dispatch pro
 trap 'rm -f "$RUNLOG" "$DOUT"' EXIT
 
 # One run of the probe. $1: the TT_VISIBLE_DEVICES list of one tray; none = the whole mesh.
+# Every run shares one cap of DTMO seconds and gets the time left of it, so the stage never outlasts
+# DTMO however many trays it runs; a run with no time left is capped without starting.
 # The operation timeout is what turns a hang into a verdict. Without it a wedged core sits in
 # metal's own 180s-per-device wait, outlasts the cap, and all we learn is that we timed out; with
 # it metal throws by name and the probe exits non-zero having actually measured something.
+dispatch_end=$((SECONDS + DTMO))
 dispatch() {
+    local left=$((dispatch_end - SECONDS))
+    if [ "$left" -le 0 ]; then
+        : >"$DOUT"
+        drc=137
+        return
+    fi
     (
         [ "$#" -eq 0 ] || export TT_VISIBLE_DEVICES="$1"
         TT_METAL_OPERATION_TIMEOUT_SECONDS="${TTDEV_DISPATCH_OP_TIMEOUT:-25}" \
-            exec timeout --signal=KILL "$DTMO" "$DBIN" >"$DOUT" 2>&1
+            exec timeout --signal=KILL "$left" "$DBIN" >"$DOUT" 2>&1
     )
     drc=$?
 }
 
-# Tray by tray. Opened with the whole machine visible, the probe brings up all 32 chips of a galaxy in one
-# process, and most chip drops of this check came there (15-18 s after the validator closed). So it runs
-# once per PCI host bridge (a tray) with only that bridge's chips visible, one after another: at most 8 chips
-# start together and every chip still runs a program. The links were measured above with the whole mesh
-# open. Anything but 2+ bridges of exactly the probe's 8 chips dispatches to the whole mesh, as before.
-# One line per bridge: "<pciDDDD:BB> <bdf>,<bdf>,...", sorted.
+# Tray by tray: the probe runs once per PCI host bridge (a tray) with only that bridge's chips visible,
+# one run after another, so at most 8 chips come up together and every chip still runs a program. The
+# links were measured above with the whole mesh open. Within a tray the 8 chips come up together: the
+# pinned build's probe, like its other distributed examples, opens a fixed 2x4 mesh and has no per-chip
+# start delay, and opening chips one at a time costs ~14s each (above). Anything but 2+ bridges of
+# exactly the probe's 8 chips dispatches to the whole mesh.
 PROBE_CHIPS=8
-tray_groups() {
-    local fn real root
-    local -A grp=()
-    for fn in "$PCI_DEVICES"/*; do
-        [ "$(cat "$fn/vendor" 2>/dev/null)" = "0x1e52" ] || continue
-        real="$(readlink -f "$fn")"
-        root="$(sed -n 's#.*/\(pci[0-9a-f]\{4\}:[0-9a-f]\{2\}\)/.*#\1#p' <<<"$real")"
-        [ -n "$root" ] || return 0
-        grp[$root]="${grp[$root]:+${grp[$root]},}${fn##*/}"
-    done
-    for root in "${!grp[@]}"; do echo "$root ${grp[$root]}"; done | sort
-}
-mapfile -t groups < <(tray_groups)
+groups=()
+[ -n "$no_tray" ] || mapfile -t groups < <(for root in "${!tray[@]}"; do echo "$root ${tray[$root]}"; done | sort)
 split=""
 uneven=""
 for g in "${groups[@]}"; do
@@ -368,7 +371,7 @@ if [ "${#groups[@]}" -eq 0 ]; then
     log "fabric healthy; dispatching a program to every chip via the mesh (typ 14s, cap ${DTMO}s)"
     dispatch
 else
-    log "fabric healthy; dispatching a program to every chip, ${#groups[@]} trays one at a time (cap ${DTMO}s each)"
+    log "fabric healthy; dispatching a program to every chip, ${#groups[@]} trays one at a time (cap ${DTMO}s for all)"
     for g in "${groups[@]}"; do
         where=" on tray ${g%% *}"
         log "dispatch${where}: ${g#* }"
