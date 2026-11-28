@@ -689,15 +689,37 @@ busy_gate() {  # <where>
 # gets PREEMPT_GRACE_SEC to end itself, then SIGTERM, PREEMPT_KILL_GRACE_SEC later SIGKILL). Until the
 # preempt starts, the idle command is asked again every poll: a job that became busy, or a queued job,
 # releases the hold and defers with no preempt. Counted in polls, about POLL_SEC apart.
+# The job is gone when no job scope or device holder is left, not when no broker child is: the broker
+# then runs its post-job gate (probe children, a device op under the device-op lock) and, after a
+# SIGKILL, a kill reset. The lap waits that out under the hold until the broker has been quiet for
+# QUIET_POLLS polls, and for at most POST_GATE_SEC from the job's end: past it the hold is released and the
+# lap defers, never restarting over an op (I7). POST_GATE_SEC is a kill reset, DEVICE_RESET_TIMEOUT_SEC (600)
+# and 60 s for its kill, then the full check with fabric, FABRIC_CHECK_TIMEOUT_SEC (180) plus
+# FULL_CHECK_PER_CHIP_SEC (3) on 32 chips: 660 + 276.
 POLL_SEC=2
 START_POLLS=15   # the preempt starts about 10 s after the hold; defer if it has not by ~30 s
 END_POLLS=50     # then the job ends within the broker's grace (60 s) and kill grace (10 s): ~100 s
+POST_GATE_SEC=936
+QUIET_POLLS=3    # the broker starts its post-job gate a moment after the job's end shows
 await_handover() {
-    local started=0 polls=0
+    local started=0 polls=0 quiet=0 gone="" now
     while :; do
         sleep "$POLL_SEC"
         count_busy
-        [ $(( kids + holders + ${scopes:-0} )) -ne 0 ] || return 0
+        if [ $(( holders + ${scopes:-0} )) -eq 0 ]; then
+            au_now now
+            [ -n "$gone" ] || gone="$now"
+            if [ "$kids" -eq 0 ] && ! op_in_flight; then
+                quiet=$((quiet+1))
+                [ "$quiet" -lt "$QUIET_POLLS" ] || return 0
+            else
+                quiet=0
+                [ $(( now - gone )) -lt "$POST_GATE_SEC" ] \
+                    || defer_busy "while waiting for the broker's post-job gate" "still running ${POST_GATE_SEC}s after the job ended"
+            fi
+            continue
+        fi
+        gone=""; quiet=0
         polls=$((polls+1))
         if [ "$started" -eq 0 ]; then
             read_preempt

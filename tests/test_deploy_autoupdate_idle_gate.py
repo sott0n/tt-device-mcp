@@ -111,6 +111,8 @@ def _gate(
         (logs / "queued" / f"{i}.json").write_text("{}")
     if kid:
         (tmp_path / "kid").write_text("")
+    if scopes:
+        (tmp_path / "scope").write_text(scopes)
     root = tmp_path / "root"
     root.mkdir()
     prelude = f"""set -u
@@ -123,7 +125,7 @@ curl() {{ cat {tmp_path / "health"} 2>/dev/null; }}  # the broker's /health: wha
 recovery_gate() {{ recovery_why=""; return 1; }}  # a healthy broker: spec 08 I23 has its own tests
 systemctl() {{
     case "$*" in
-        *list-units*ttdev-job-*) [ -n "{scopes}" ] && echo "{scopes}" ;;
+        *list-units*ttdev-job-*) [ -e {tmp_path / "scope"} ] && cat {tmp_path / "scope"} ;;
         is-active*) echo {broker_state} ;;
         show*) echo {main_pid} ;;
         restart*) seen restart ;;
@@ -192,10 +194,13 @@ def _stream_holder(tmp_path):
     proc = tmp_path / "proc" / "4321"
     proc.mkdir(parents=True)
     (proc / "cgroup").write_text("0::/system.slice/ttdev-job-029.scope\n")
-    stand_ins = """
+    stand_ins = (
+        """
 ls() { [ "$2" = "%s/fd" ] && echo "lrwx------ 1 u u 64 Oct 21 13:00 3 -> /dev/tenstorrent/0"; return 0; }
 stat() { echo 1000; }
-""" % proc
+"""
+        % proc
+    )
     return _gate(tmp_path, stand_ins=stand_ins)
 
 
@@ -223,17 +228,24 @@ def test_a_busy_box_is_never_forced_by_the_time_it_has_waited(tmp_path):
 # between polls: `events` maps a sleep number to shell text run at that sleep.
 
 
-def _preemptable_box(tmp_path, idle_cmd, *, label="PREEMPTABLE 5min", events=None, **kw):
+_JOB_SCOPE = "ttdev-job-j1.scope loaded active running broker job j1"
+
+
+def _preemptable_box(tmp_path, idle_cmd, *, label="PREEMPTABLE 5min", events=None, extra="", **kw):
     (tmp_path / "health").write_text('{"preempt": "%s", "preempt_job_id": "j1"}' % label)
     runs = tmp_path / "idle-runs"
     env = {"TTDEV_UPDATE_IDLE_CMD": f"echo x >> {runs}; {idle_cmd}"} if idle_cmd is not None else {}
     cases = "".join(f"        {n}) {text} ;;\n" for n, text in (events or {}).items())
-    stand_ins = f"""n=0
+    stand_ins = f"""{extra}n=0
 sleep() {{ seen "sleep $*"; n=$((n+1)); case $n in
 {cases}        *) : ;; esac; }}
 """
-    done, trace, hold = _gate(tmp_path, kid=True, env=env, stand_ins=stand_ins, **kw)
+    done, trace, hold = _gate(tmp_path, kid=True, scopes=_JOB_SCOPE, env=env, stand_ins=stand_ins, **kw)
     return done, trace, hold, len(runs.read_text().split()) if runs.exists() else 0
+
+
+def _job_ends(tmp_path):
+    return f"rm -f {tmp_path / 'scope'}"
 
 
 def _health(tmp_path, label):
@@ -243,7 +255,7 @@ def _health(tmp_path, label):
 def test_an_idle_preemptable_job_is_handed_over_by_the_brokers_preempt_and_the_update_applies(tmp_path):
     """The idle command passes before the hold, under it and at each poll until the preempt starts; the job then ends
     and the lap goes on to install and restart, its hold standing."""
-    events = {3: _health(tmp_path, "PREEMPTING 50s"), 4: f"rm -f {tmp_path / 'kid'}"}
+    events = {3: _health(tmp_path, "PREEMPTING 50s"), 4: _job_ends(tmp_path) + f"; rm -f {tmp_path / 'kid'}"}
     done, trace, hold, runs = _preemptable_box(tmp_path, "true", events=events)
     assert done.returncode == 0, done.stderr
     assert "applying" in done.stdout + done.stderr and any(t.startswith("restart") for t in trace), trace
@@ -311,12 +323,63 @@ def test_a_preempted_job_that_never_ends_releases_the_hold_and_defers(tmp_path):
     assert "the preempted job did not end in time" in done.stderr, done.stderr
 
 
+def test_a_post_job_gate_outlasting_the_job_wait_is_waited_out_and_the_update_applies(tmp_path):
+    """After the preempted job ends, the broker's post-job gate runs as broker children for longer than the job wait:
+    the lap holds on until they end, then applies."""
+    gate_polls = 80
+    events = {
+        3: _health(tmp_path, "PREEMPTING 50s"),
+        4: _job_ends(tmp_path),
+        gate_polls: f"rm -f {tmp_path / 'kid'}",
+    }
+    done, trace, hold, _ = _preemptable_box(tmp_path, "true", events=events)
+    assert done.returncode == 0, done.stderr
+    assert "applying" in done.stdout + done.stderr and any(t.startswith("restart held") for t in trace), trace
+    assert sum(t.startswith("sleep") for t in trace) > gate_polls, "the lap did not wait out the gate"
+    assert not _log(tmp_path), "an applying lap logs no deferral"
+
+
+def test_a_device_op_after_the_job_ended_is_waited_out_before_the_install(tmp_path):
+    """The post-job gate holds the device-op lock with a live pid: nothing is installed until it clears."""
+    lock = tmp_path / "device-op.lock"
+    events = {
+        3: _health(tmp_path, "PREEMPTING 50s"),
+        4: f"{_job_ends(tmp_path)}; rm -f {tmp_path / 'kid'}; echo \"$$ gate\" > {lock}",
+        70: f"rm -f {lock}; echo op-cleared >> {tmp_path / 'trace'}",
+    }
+    done, trace, hold, _ = _preemptable_box(tmp_path, "true", events=events)
+    assert done.returncode == 0, done.stderr
+    assert "op-cleared" in trace and any(t.startswith("restart held") for t in trace), trace
+    assert trace.index("op-cleared") < next(i for i, t in enumerate(trace) if t.startswith("restart")), trace
+
+
+@pytest.mark.parametrize("op", ["children", "lock"])
+def test_a_post_job_gate_outliving_the_cap_releases_the_hold_and_defers(tmp_path, op):
+    """Each au_now reading is 100 s on: the gate is still running past POST_GATE_SEC from the job's end."""
+    lock = tmp_path / "device-op.lock"
+    end = _job_ends(tmp_path) + ("" if op == "children" else f"; rm -f {tmp_path / 'kid'}; echo \"$$ gate\" > {lock}")
+    events = {3: _health(tmp_path, "PREEMPTING 50s"), 4: end}
+    extra = 'N=0; au_now() { N=$((N+1)); printf -v "$1" %s $((1000 + N * 100)); }\n'
+    done, trace, hold, _ = _preemptable_box(tmp_path, "true", events=events, extra=extra)
+    _deferred(tmp_path, done, trace, hold, where="while waiting for the broker's post-job gate", held=True)
+    assert "still running 936s after the job ended" in done.stderr, done.stderr
+
+
 def test_the_handover_waits_cover_the_brokers_grace_and_the_idle_command_is_bounded():
-    from tt_device_mcp.constants import PREEMPT_GRACE_SEC, PREEMPT_KILL_GRACE_SEC
+    from tt_device_mcp.constants import (
+        DEVICE_RESET_TIMEOUT_SEC,
+        FABRIC_CHECK_TIMEOUT_SEC,
+        FULL_CHECK_PER_CHIP_SEC,
+        PREEMPT_GRACE_SEC,
+        PREEMPT_KILL_GRACE_SEC,
+    )
 
     text = _SCRIPT.read_text()
-    poll, end = (int(re.search(rf"^{k}=(\d+)", text, re.M).group(1)) for k in ("POLL_SEC", "END_POLLS"))
+    poll, end, cap = (
+        int(re.search(rf"^{k}=(\d+)", text, re.M).group(1)) for k in ("POLL_SEC", "END_POLLS", "POST_GATE_SEC")
+    )
     assert poll * end >= PREEMPT_GRACE_SEC + PREEMPT_KILL_GRACE_SEC
+    assert cap >= DEVICE_RESET_TIMEOUT_SEC + FABRIC_CHECK_TIMEOUT_SEC + 32 * FULL_CHECK_PER_CHIP_SEC
     assert "IDLE_CMD_TIMEOUT=15\n" in text and 'timeout -k 2 "$IDLE_CMD_TIMEOUT" bash -c "$IDLE_CMD"' in text
 
 
@@ -401,10 +464,13 @@ def test_a_device_holder_outside_any_broker_job_defers_the_lap_too(tmp_path):
     proc = tmp_path / "proc" / "4321"
     proc.mkdir(parents=True)
     (proc / "cgroup").write_text("0::/user.slice/user-1000.slice/session-3.scope\n")
-    stand_ins = """
+    stand_ins = (
+        """
 ls() { [ "$2" = "%s/fd" ] && echo "lrwx------ 1 u u 64 Oct 21 13:00 3 -> /dev/tenstorrent/0"; return 0; }
 stat() { echo 1000; }
-""" % proc
+"""
+        % proc
+    )
     done, trace, hold = _gate(tmp_path, stand_ins=stand_ins)
     _deferred(tmp_path, done, trace, hold)
     assert "holders=1" in done.stderr, done.stderr
