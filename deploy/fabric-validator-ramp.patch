@@ -2,12 +2,12 @@ Ramp the start of the fabric validator's link traffic (tt-device-mcp, deploy/fab
 
 Stock run_cluster_validation starts every chip's traffic workload at the same instant, so a Galaxy
 takes the load of all its links in one step. This launches the per-chip workloads
-TTDEV_FABRIC_RAMP_CHIPS chips (default 1) at a time, TTDEV_FABRIC_RAMP_GAP_MS ms (default 250)
+TTDEV_FABRIC_RAMP_CHIPS chips (default 1) at a time, TTDEV_FABRIC_RAMP_GAP_MS ms (default 100)
 apart, with the trays interleaved: the first chip of every tray, then the second chip of every
 tray, and so on (within a tray in PCIe order). On a 4-tray Galaxy two chips of one tray start
-4 gaps (1 s) apart instead of back to back. 0 ms restores the stock launch. The traffic, the links
-tested and the pass rule are unchanged. Cost: about the gap times (chips - 1), e.g. +1.75 s on 8
-chips, +7.75 s on 32, the same as a plain PCIe-order ramp.
+4 gaps (400 ms) apart instead of back to back. 0 ms restores the stock launch. The traffic, the links
+tested and the pass rule are unchanged. Cost: about the gap times (chips - 1), e.g. +0.7 s on 8
+chips, +3.1 s on 32.
 
 install-fabric-validator.sh applies this with `git apply` after checking out the pinned SHA and
 fails the build if it does not apply.
@@ -61,7 +61,7 @@ fails the build if it does not apply.
      distributed_context.barrier();
  
 +    // Ramp the traffic start: launch the per-chip workloads a group of TTDEV_FABRIC_RAMP_CHIPS chips
-+    // (default 1) at a time, TTDEV_FABRIC_RAMP_GAP_MS (default 250) apart, with the trays interleaved
++    // (default 1) at a time, TTDEV_FABRIC_RAMP_GAP_MS (default 100) apart, with the trays interleaved
 +    // (interleave_trays): on a 4-tray Galaxy two chips of one tray start 4 gaps apart, while the whole
 +    // ramp still takes gap times (chips - 1). Within a tray chips go in PCIe device order, chips without
 +    // their own PCIe device last, by chip id; chips of no known tray form one more tray. A gap of 0
@@ -77,7 +77,7 @@ fails the build if it does not apply.
 +        return (*end == '\0' && n <= 60000) ? static_cast<uint32_t>(n) : fallback;
 +    };
 +    const uint32_t ramp_chips = std::max<uint32_t>(1, ramp_env("TTDEV_FABRIC_RAMP_CHIPS", 1));
-+    const uint32_t ramp_gap_ms = ramp_env("TTDEV_FABRIC_RAMP_GAP_MS", 250);
++    const uint32_t ramp_gap_ms = ramp_env("TTDEV_FABRIC_RAMP_GAP_MS", 100);
 +    std::unordered_map<ChipId, uint32_t> chip_tray;
 +    for (const auto& [asic_id, asic_desc] : ctx.physical_system_descriptor.get_asic_descriptors()) {
 +        auto it = ctx.asic_id_to_chip_id.find(*asic_id);

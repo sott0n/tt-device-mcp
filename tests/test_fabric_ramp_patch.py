@@ -74,10 +74,10 @@ def test_ramp_patch_applies_to_the_pinned_tt_metal():
     assert res.returncode == 0, res.stderr
 
 
-def test_ramp_knobs_default_to_one_chip_and_250_ms():
+def test_ramp_knobs_default_to_one_chip_and_100_ms():
     added = _added(_PATCH.read_text())
     assert 'ramp_env("TTDEV_FABRIC_RAMP_CHIPS", 1)' in added
-    assert 'ramp_env("TTDEV_FABRIC_RAMP_GAP_MS", 250)' in added
+    assert 'ramp_env("TTDEV_FABRIC_RAMP_GAP_MS", 100)' in added
     assert set(re.findall(r"getenv\((\w+)\)", added)) == {"name"}, "no other knob"
 
 
