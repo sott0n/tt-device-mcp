@@ -319,6 +319,7 @@ DBIN="${TTDEV_DISPATCH_BIN:-$CURRENT/build/programming_examples/distributed/dist
     exit 0
 }
 DTMO="${TTDEV_DISPATCH_TIMEOUT:-90}"
+[[ "$DTMO" =~ ^[0-9]+$ ]] || DTMO=90  # whole seconds: the shared cap below counts them
 DOUT="$(mktemp)" || cannot_check "cannot create a temp file for the dispatch probe"
 trap 'rm -f "$RUNLOG" "$DOUT"' EXIT
 
@@ -347,9 +348,9 @@ dispatch() {
 # Tray by tray: the probe runs once per PCI host bridge (a tray) with only that bridge's chips visible,
 # one run after another, so at most 8 chips come up together and every chip still runs a program. The
 # links were measured above with the whole mesh open. Within a tray the 8 chips come up together: the
-# pinned build's probe, like its other distributed examples, opens a fixed 2x4 mesh and has no per-chip
-# start delay, and opening chips one at a time costs ~14s each (above). Anything but 2+ bridges of
-# exactly the probe's 8 chips dispatches to the whole mesh.
+# pinned build's probe opens a fixed 2x4 mesh and has no per-chip start delay, and opening chips one at
+# a time costs ~14s each (above). Anything but 2+ bridges of exactly the probe's 8 chips dispatches to
+# the whole mesh.
 PROBE_CHIPS=8
 groups=()
 [ -n "$no_tray" ] || mapfile -t groups < <(for root in "${!tray[@]}"; do echo "$root ${tray[$root]}"; done | sort)

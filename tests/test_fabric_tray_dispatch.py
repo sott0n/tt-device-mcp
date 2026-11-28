@@ -132,7 +132,7 @@ def test_the_trays_share_one_cap(tmp_path):
     """The cap bounds the whole stage, not each tray: a slow late tray runs out of the time left and
     is cannot_check, so the stage never outlasts the cap however many trays run."""
     bus, bdfs = _pci_tree(tmp_path, [8, 8, 8, 8])
-    r, seen = _run(tmp_path, bus, probe_sleep=4, TTDEV_DISPATCH_TIMEOUT="6")
+    r, seen = _run(tmp_path, bus, probe_sleep=5, TTDEV_DISPATCH_TIMEOUT="8")
     assert r.returncode == FABRIC_CHECK_CANNOT_CHECK_RC, r.stderr
     assert len(seen) == 2, "the second tray gets only what the first left of the cap"
     assert names_dispatch_cap(r.stderr)
