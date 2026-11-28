@@ -402,7 +402,6 @@ def test_a_post_job_gate_outliving_the_cap_releases_the_hold_and_defers(tmp_path
 
 
 def test_the_handover_waits_cover_the_brokers_grace_and_the_idle_command_is_bounded():
-    from tt_device_mcp.server import JOB_END_HEARTBEAT_READ_SEC, PCIE_SNAPSHOT_TIMEOUT_SEC
     from tt_device_mcp.constants import (
         DEVICE_RESET_TIMEOUT_SEC,
         FABRIC_CHECK_TIMEOUT_SEC,
@@ -410,6 +409,7 @@ def test_the_handover_waits_cover_the_brokers_grace_and_the_idle_command_is_boun
         PREEMPT_GRACE_SEC,
         PREEMPT_KILL_GRACE_SEC,
     )
+    from tt_device_mcp.server import JOB_END_HEARTBEAT_READ_SEC, PCIE_SNAPSHOT_TIMEOUT_SEC
 
     text = _SCRIPT.read_text()
     poll, end, cap = (
