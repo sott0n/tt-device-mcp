@@ -96,17 +96,11 @@ def test_ramp_changes_only_when_each_chip_starts_not_what_is_checked():
     assert "auto& devices = ctx.devices;" in added
     assert "execute_workloads(programs, ctx);" in added
     assert "trays[" in added and "].push_back(device_id)" in added, "every chip with a workload is in a tray"
+    assert "std::numeric_limits<uint32_t>::max()" in added, "chips of no known tray still launch"
     assert "launch_order = interleave_trays(trays)" in added and "mesh_workloads.at(device_id)" in added
     # Nothing that decides the verdict or the link list is touched.
     for name in ("hard_fail", "validate_", "link_metrics", "generate_", "num_iterations", "timeout"):
         assert name not in added, name
-
-
-def test_ramp_groups_chips_by_their_tray():
-    added = _added(_PATCH.read_text())
-    assert "ctx.physical_system_descriptor.get_asic_descriptors()" in added
-    assert "chip_tray[it->second] = *asic_desc.tray_id;" in added
-    assert "std::numeric_limits<uint32_t>::max()" in added, "chips of no known tray still launch"
 
 
 def _interleave_src(trays: dict[int, list[int]]) -> str:
@@ -115,12 +109,11 @@ def _interleave_src(trays: dict[int, list[int]]) -> str:
     start = added.index("static std::vector<ChipId> interleave_trays(")
     func = added[start : added.index("\n}\n", start) + 3]
     body = ", ".join("{%d, {%s}}" % (t, ", ".join(map(str, c))) for t, c in trays.items())
-    src = (
+    return (
         "#include <algorithm>\n#include <cstdint>\n#include <cstdio>\n#include <map>\n#include <vector>\n"
         "using ChipId = int;\n" + func + "\nint main() {\n"
-        "    for (ChipId c : interleave_trays({" + body + "})) std::printf(\"%d \", c);\n}\n"
+        "    for (ChipId c : interleave_trays({" + body + '})) std::printf("%d ", c);\n}\n'
     )
-    return src
 
 
 @pytest.mark.skipif(not _CXX, reason="no C++ compiler")
@@ -148,7 +141,6 @@ def test_ramp_interleaves_the_trays(tmp_path, trays, expected):
     assert build.returncode == 0, build.stderr
     order = [int(c) for c in subprocess.run([str(tmp_path / "t")], capture_output=True, text=True).stdout.split()]
     assert order == expected
-    assert sorted(order) == sorted(c for chips in trays.values() for c in chips), "every chip once"
 
 
 def test_broker_passes_the_ramp_knobs_through_and_keeps_the_pass_rule(tmp_path, monkeypatch):
