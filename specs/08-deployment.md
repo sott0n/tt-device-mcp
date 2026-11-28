@@ -513,7 +513,7 @@ after a clean OS shutdown, spec 04 I88; also under `/lib/systemd/system-shutdown
 `$TTDEV_ROOT/fabric-validator.pin`): sourced shell defining `TTDEV_VALIDATOR_REPO`, a full
 40-char `TTDEV_VALIDATOR_SHA` (`git fetch --depth 1` cannot resolve an abbreviation),
 `TTDEV_VALIDATOR_TOOLCHAIN`, and three target/artifact pairs — the cluster validator
-(`run_cluster_validation`), the whole-mesh dispatch probe (`distributed_program_dispatch`), and
+(`run_cluster_validation`), the dispatch probe (`distributed_program_dispatch`, run tray by tray, 03 I117), and
 the pre-job dispatch probe (`metal_example_add_2_integers_in_compute`) — plus the Galaxy cabling
 descriptor path. Bumping the SHA and pushing is the whole upgrade interface: hosts rebuild into a
 new prefix on reconcile and flip atomically; a bad pin is a one-line revert.
