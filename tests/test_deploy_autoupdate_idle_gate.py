@@ -194,13 +194,10 @@ def _stream_holder(tmp_path):
     proc = tmp_path / "proc" / "4321"
     proc.mkdir(parents=True)
     (proc / "cgroup").write_text("0::/system.slice/ttdev-job-029.scope\n")
-    stand_ins = (
-        """
+    stand_ins = """
 ls() { [ "$2" = "%s/fd" ] && echo "lrwx------ 1 u u 64 Oct 21 13:00 3 -> /dev/tenstorrent/0"; return 0; }
 stat() { echo 1000; }
-"""
-        % proc
-    )
+""" % proc
     return _gate(tmp_path, stand_ins=stand_ins)
 
 
@@ -464,13 +461,10 @@ def test_a_device_holder_outside_any_broker_job_defers_the_lap_too(tmp_path):
     proc = tmp_path / "proc" / "4321"
     proc.mkdir(parents=True)
     (proc / "cgroup").write_text("0::/user.slice/user-1000.slice/session-3.scope\n")
-    stand_ins = (
-        """
+    stand_ins = """
 ls() { [ "$2" = "%s/fd" ] && echo "lrwx------ 1 u u 64 Oct 21 13:00 3 -> /dev/tenstorrent/0"; return 0; }
 stat() { echo 1000; }
-"""
-        % proc
-    )
+""" % proc
     done, trace, hold = _gate(tmp_path, stand_ins=stand_ins)
     _deferred(tmp_path, done, trace, hold)
     assert "holders=1" in done.stderr, done.stderr
