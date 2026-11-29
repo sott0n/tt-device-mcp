@@ -1226,24 +1226,23 @@ async def test_a_full_check_still_running_at_the_deadline_fails_and_power_cycles
     monkeypatch.setattr(galaxy, "MESH_RESET_BEFORE_HOST_RUNG_REAP_SEC", 0.4)
     ceiling = galaxy._stuck_hold_ceiling_sec()
     deadline = galaxy._mesh_reset_before_host_rung_deadline_sec()
-    clock, cycled_at, readers, started, lag, lagger = _clock(monkeypatch), [], [], [], [], []
+    clock, cycled_at, readers, started, lag, stop = _clock(monkeypatch), [], [], [], [], threading.Event()
     mech, m = srv.recovery_mechanism, srv.galaxy_recovery.monitor
     left = 1.5
 
-    async def loop_lag():
-        # How late this event loop ran its timers (a loaded host, a slow fork): the code's bounds are in loop time,
-        # so the stated bound is checked plus this lateness, never plus a guess.
-        loop = asyncio.get_running_loop()
-        while True:
-            t = loop.time()
-            await asyncio.sleep(0.02)
-            lag.append(loop.time() - t - 0.02)
+    def host_lag():
+        # How late the host runs a thread's timer (a loaded host, a slow fork), measured off the event loop so a
+        # stall inside the code under test never counts as host lateness.
+        while not stop.is_set():
+            t = time.monotonic()
+            time.sleep(0.02)
+            lag.append(time.monotonic() - t - 0.02)
 
     async def mesh(argv, log, *a, **k):
         order.append("mesh reset")
         clock.shift += deadline - left - galaxy._hold_age_sec(srv.device_hold_episode_since)
         started.append(time.monotonic())  # the deadline is `left` from here, not from the check's start
-        lagger.append(asyncio.ensure_future(loop_lag()))
+        threading.Thread(target=host_lag, daemon=True).start()
         return 0, ""
 
     async def verify(expected, log, run_fabric=True, **k):
@@ -1262,7 +1261,7 @@ async def test_a_full_check_still_running_at_the_deadline_fails_and_power_cycles
     async def power_cycle(log, reason):
         order.append("power cycle")
         cycled_at.append((galaxy._hold_age_sec(srv.device_hold_episode_since), time.monotonic()))
-        lagger[0].cancel()
+        stop.set()
 
     monkeypatch.setattr(mech, "reset_with_quiesce", mesh)
     patch_recovery(monkeypatch, "_verify_device", verify)
@@ -1276,7 +1275,7 @@ async def test_a_full_check_still_running_at_the_deadline_fails_and_power_cycles
     took = cycled_at[0][1] - started[0]
     rc = await asyncio.wait_for(readers[0].wait(), 3)
     assert rc == -signal.SIGKILL, "the reader that ignored SIGTERM got SIGKILL after the grace"
-    late = sum(lag)
+    late = sum(lag)  # the thread stopped at the power cycle, so this is the host's lateness up to it
     assert left + 0.6 <= took <= left + 0.6 + 0.4 + 0.5 + late, f"power cycle {took:.2f}s after the deadline was set"
     assert cycled_at[0][0] <= ceiling + 0.5 + late, f"power cycle requested at {cycled_at[0][0]:.1f}s of hold"
     cut = [k for n, k in events if n == "whole_mesh_reset_before_host_rung_unverified"]
