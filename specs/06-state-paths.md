@@ -201,6 +201,7 @@ The index of every `TT_DEVICE_MCP_*` variable in `src/` plus the two deploy-defi
 | `TT_DEVICE_MCP_HEALTH_DIR` | euid-split (matrix) | Health journal dir (and via it the FSM file); must be set pre-import (I5) | 06 |
 | `TT_DEVICE_MCP_TEXTFILE_DIR` | euid-split (matrix) | Prometheus textfile directory | 06 |
 | `TT_DEVICE_MCP_JOB_EXIT_DIR` | `/run/tt-device-broker/jobexit` | Where jobs record their own exit status | 06 |
+| `TT_DEVICE_MCP_FABRIC_OK` | set per job: `<jobexit dir>/<job id>.fabric-ok` | Where a job may write its fabric-ok marker (04 I32) | 04 |
 | `TT_DEVICE_MCP_DEVICE_OP_LOCK` | `/run/tt-device-broker/device-op.lock` | Restart-inhibit file for in-flight device ops | 06 |
 | `TT_DEVICE_MCP_JOB_SPOOL_DIR` | `/run/tt-device-broker-spool` | Where a job's stdout/stderr are spooled so they outlive a broker restart (01 I17); unusable → pipes | 06 |
 | `TT_DEVICE_MCP_DISPATCH_HOLD` | sibling `dispatch-hold` of the inhibit file | Autoupdate's hold on dispatch across its busy check and restart (01 I18, 08 I18) | 06 |
@@ -296,10 +297,12 @@ Behavior).
 | `TTDEV_UNIT_PATH` | `/etc/systemd/system/tt-device-broker.service` | Unit path (render seam) |
 | `TTDEV_BRANCH` | `main` | Branch autoupdate tracks — the **only** settable part of the update source (08 I16); the repository itself is a constant in `autoupdate.sh`, not configuration |
 | `TTDEV_AUTOUPDATE` | `1` | Autoupdate master switch. Read at install to seed the config file, and by every lap; `sudo TTDEV_AUTOUPDATE=0 ./install.sh` turns a host off outright (after `sudo`, which resets the environment) |
+| `TTDEV_UPDATE_IDLE_CMD` | unset | Optional. A command the updater runs (root, via `bash`, 15 s limit) when the only running job is a preemptable serving worker: exit 0 = its holder has no work in flight and nothing holds the box, so the update may take the broker's preempt; anything else, a timeout or unset = busy (spec 08 I24) |
 | `TTDEV_RECOVERY_DEFER_SEC` | 1200 (capped at 1800; 0 off) | Seconds an update waits while the broker is held or recovering: it applies once the hold is that old or the update has waited that long (spec 08 I23). Delays only the update's restart, never a recovery step |
 | `TTDEV_MIN_APPLY_INTERVAL_SEC` | 1800 (0 = off) | Minimum seconds between autoupdate applies (each one restarts the broker and runs the startup fabric pass); a newer sha waits, so a burst of pushes is one restart. Last apply kept in `$ROOT/last-apply`, its `NRestarts` baseline in `$ROOT/last-apply-nrestarts`; a broken broker (not active, crash-looping, held, failing health) is never rate-limited; one in its startup check stays limited for at most 600 s after the apply. By-hand escape: `rm $ROOT/last-apply` (the sourced config file wins over an env override) (spec 08 I21) |
 | `TTDEV_APPLY_QUIET_SEC` | 600 (0 = coalescing off) | Burst coalescing: a new autoupdate sha waits until the branch head has stayed the same this long, or `TTDEV_APPLY_BOUND_SEC` has passed since the oldest unapplied sha was first seen, whichever is first; record in `$ROOT/pending-head`; a broken broker is not coalesced. A code default for tests; boxes set nothing (spec 08 I21) |
 | `TTDEV_APPLY_STAGGER_SEC` | 2700 (0 = stagger off) | Per-host apply stagger: FNV-1a of the hostname mod this window, added to both burst-coalescing deadlines, so boxes on one branch do not restart together; a broken broker is not staggered. A code default for tests; boxes set nothing (spec 08 I31) |
+| `TTDEV_APPLY_STAGGER_OFFSET_SEC` | 0 | Added to the hostname-hash stagger delay, mod `TTDEV_APPLY_STAGGER_SEC`, to move one box's apply slot; no effect when the stagger is off; a non-number counts as 0 (spec 08 I31) |
 | `TTDEV_APPLY_BOUND_SEC` | 3600 | The longest a sha waits for its branch to go quiet before it applies anyway (spec 08 I21) |
 | `TTDEV_LOCK` | 0 | Apply the udev device lock at install (shared host) |
 | `TTDEV_BOARD_TYPES` | set by the installer | Board type of each chip that answered `tt-smi -s`, one per line; input to the expected-count derivation only (spec 08 I28) |
@@ -313,14 +316,14 @@ Behavior).
 | `TTDEV_FABRIC_CACHE` | `/var/cache/tt-device-broker/fabric-tt-metal-cache` | `TT_METAL_CACHE` for the fabric check (src) |
 | `TTDEV_FABRIC_OUTPUT` | `<cache>/cluster_validation_logs` | Validator output dir (src) |
 | `TTDEV_FABRIC_ITERS` | 1 | Traffic iterations (src) |
-| `TTDEV_FABRIC_RAMP_CHIPS`, `TTDEV_FABRIC_RAMP_GAP_MS` | 1, 250 | Pinned validator (deploy/fabric-validator-ramp.patch): chips whose traffic starts together, and ms between those groups; gap 0 starts every chip at once. Read from the broker's environment, which the fabric check inherits |
+| `TTDEV_FABRIC_RAMP_CHIPS`, `TTDEV_FABRIC_RAMP_GAP_MS` | 1, 100 | Pinned validator (deploy/fabric-validator-ramp.patch): chips whose traffic starts together, and ms between those groups, with the trays interleaved (one chip of each tray per round, PCIe order within a tray, so one tray's chips start a round of trays apart); gap 0 starts every chip at once. Read from the broker's environment, which the fabric check inherits |
 | `TTDEV_FABRIC_LAST_RUN_MAX_BYTES` | 4194304 | Fabric-check wrapper: size past which `last-run.log` keeps only the head and tail of a validator run's output (per run); not a byte count >= 1024 reads as the default |
 | `TTDEV_HUGEPAGES_1G_NR`, `TTDEV_PCI_DEVICES_DIR` | `/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages`, `/sys/bus/pci/devices` | Fabric-check wrapper: where its hugepage-pool check reads (tests point them at stand-ins) |
 | `TTDEV_VALIDATOR_ROOT` | `/opt/tt-device-broker/validator` | Pinned-validator install root (src + installer) |
 | `TTDEV_VALIDATOR_REPO`, `TTDEV_VALIDATOR_SHA`, `TTDEV_VALIDATOR_TOOLCHAIN`, `TTDEV_VALIDATOR_TARGET`, `TTDEV_VALIDATOR_BIN_REL`, `TTDEV_VALIDATOR_DESCRIPTOR_REL`, `TTDEV_VALIDATOR_PATCHES` | `deploy/fabric-validator.pin` | Validator build pin (repo, SHA, toolchain, target, artifact paths, patches) |
 | `TTDEV_DISPATCH_TARGET`, `TTDEV_DISPATCH_BIN_REL`, `TTDEV_PREJOB_DISPATCH_TARGET`, `TTDEV_PREJOB_DISPATCH_BIN_REL` | pin file | Dispatch-probe build targets/artifacts |
-| `TTDEV_DISPATCH_BIN` | validator `distributed_program_dispatch` | Fabric-check dispatch stage binary |
-| `TTDEV_DISPATCH_TIMEOUT` | 90 | Fabric-check dispatch stage timeout |
+| `TTDEV_DISPATCH_BIN` | validator `distributed_program_dispatch` | Fabric-check dispatch stage binary (run once per 8-chip PCI bridge, 03 I117) |
+| `TTDEV_DISPATCH_TIMEOUT` | 90 | Fabric-check dispatch stage timeout, shared by all its runs |
 | `TTDEV_DISPATCH_OP_TIMEOUT` | 25 | `TT_METAL_OPERATION_TIMEOUT_SECONDS` for the dispatch stage |
 | `TTDEV_DISPATCH_RUNTIME_ROOT`, `TTDEV_DISPATCH_CACHE` | validator `current/`, broker cache | Runtime root/cache for the pre-job dispatch probe (src, server.py) |
 | `TTDEV_ETH_CHECK_PYTHON` | unset (validator env, then fallbacks) | Interpreter for the eth probe (src) |
