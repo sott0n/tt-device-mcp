@@ -257,7 +257,8 @@ async def test_no_signal_before_the_minute_then_the_whole_tree_is_killed(monkeyp
     runner = asyncio.create_task(srv.job_runner())
     try:
         await _until_running(job)
-        clock.now += 1.5  # past the limit, nobody waiting
+        await _until(lambda: job.preempt_limit_monotonic is not None, "limit never armed")
+        clock.now = job.preempt_limit_monotonic + 0.5  # past the limit, nobody waiting
         await asyncio.sleep(0.3)
         assert sent == [], f"signalled with nobody waiting: {sent}"
         waiter = _waiting_job()
@@ -268,10 +269,10 @@ async def test_no_signal_before_the_minute_then_the_whole_tree_is_killed(monkeyp
         assert sent == [], f"signalled before its full minute: {sent}"
         clock.now = arrival + srv.PREEMPT_GRACE_SEC
         await _until(lambda: sent, "no SIGTERM once the minute was spent")
-        clock.now += srv.PREEMPT_KILL_GRACE_SEC - 0.1
+        clock.now = arrival + srv.PREEMPT_GRACE_SEC + srv.PREEMPT_KILL_GRACE_SEC - 0.1
         await asyncio.sleep(0.3)
         assert [sig for _, sig in sent] == [signal.SIGTERM], f"SIGKILL inside the kill grace: {sent}"
-        clock.now += 0.1
+        clock.now = arrival + srv.PREEMPT_GRACE_SEC + srv.PREEMPT_KILL_GRACE_SEC
         await _until_finished(job, limit_sec=10)
     finally:
         runner.cancel()
