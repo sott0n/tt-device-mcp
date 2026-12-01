@@ -38,19 +38,15 @@
 # a running preemptable job's holder does not say it is idle (spec 08 I24). The holder says so through
 # an optional command, TTDEV_UPDATE_IDLE_CMD in /etc/default/tt-device-broker: run as root through
 # bash with a 15 s limit, exit 0 = no work in flight and nothing holds the box; any other exit, a
-# timeout, or no command set = busy. The first line of its stdout (printable, at most 200 characters)
-# is logged as idle_verdict=... on the deferred and applied lines. A busy lap logs `decision=deferred reason=busy` and which test
+# timeout, or no command set = busy. A busy lap logs `decision=deferred reason=busy` and which test
 # said so, and does nothing else, so a live job never feels the updater; the next lap looks again,
-# and no time bound forces an apply on a busy box. A running job is never ended by default: the update
-# waits until the job ends by itself (a deploy restart, a model switch). Only while the file named by
-# TTDEV_UPDATE_WINDOW_FILE exists, a window the job's owner gives and takes back, may a running
-# preemptable job be handed over, and then still only if the idle command says idle (no command: busy).
-# The window never makes a non-preemptable job, a device holder outside a broker job or a queued job
-# interruptible. Only on an idle box does the lap hold dispatch
+# and no time bound forces an apply on a busy box. A running job is handed over only inside a window
+# its owner gives (TTDEV_UPDATE_WINDOW_FILE), and the idle command still gates it (spec 08 I24). Only
+# on an idle box does the lap hold dispatch
 # (spec 08 I18: the broker starts no queued job while the hold names a live pid, so a job queued
 # behind the restart waits, persisted, for the new broker), and it counts again, and asks the
 # idle command again, under that hold: a job that appeared in between releases the hold at once
-# and defers. A preemptable job that is idle, inside a window, is then handed over by the broker's own preempt.
+# and defers. A preemptable job that is idle is then handed over by the broker's own preempt.
 set -u
 
 [ -r /etc/default/tt-device-broker ] && . /etc/default/tt-device-broker
@@ -677,8 +673,7 @@ idle_cmd_says_idle() {  # sets $idle_why when it does not, and $idle_verdict fro
     esac
     return 1
 }
-# The optional TTDEV_UPDATE_WINDOW_FILE (spec 08 I24): the serving owner's window. Open while the file
-# exists. No setting, or no file, is closed: a running job is never handed over.
+# The serving owner's window: open while TTDEV_UPDATE_WINDOW_FILE exists (spec 08 I24).
 WINDOW_FILE="${TTDEV_UPDATE_WINDOW_FILE:-}"
 window_open() { [ -n "$WINDOW_FILE" ] && [ -e "$WINDOW_FILE" ]; }
 # A busy box defers: no drain, preempt or restart, and a hold taken is released (spec 08 I20, I24).

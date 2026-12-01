@@ -79,9 +79,11 @@ def _gate(
     install=None,
     broker_state="active",
     idle_timeout=None,
+    applied=False,
 ):
     """`install`: also run the last look before the restart (spec 08 I24), with this shell text standing in for the
-    install between the gate and it; the restart then follows the STATE write."""
+    install between the gate and it; the restart then follows the STATE write. `applied` (with `install`): run on
+    through the restart to the `applied` decision the lap logs."""
     text = _SCRIPT.read_text()
     start = text.index("# Dispatch hold (spec 08 I18")
     end = text.index('echo "autoupdate: applying', start)
@@ -90,6 +92,8 @@ def _gate(
         look = text.index("# Last look before the restart (spec 08 I24)")
         state_write = text.index('echo "$remote_sha" > "$STATE"', look)
         gate += 'echo "autoupdate: applying"\n' + install + "\n" + text[look:state_write]
+        if applied:
+            gate += text[state_write : text.index("# One line in the broker's event journal", state_write)]
     if idle_timeout is not None:
         assert gate.count("IDLE_CMD_TIMEOUT=15\n") == 1
         gate = gate.replace("IDLE_CMD_TIMEOUT=15\n", f"IDLE_CMD_TIMEOUT={idle_timeout}\n")
@@ -117,6 +121,7 @@ def _gate(
     root.mkdir()
     prelude = f"""set -u
 SOCK={tmp_path / "broker.sock"}; ROOT={root}; BR=main; remote_sha=abc123; INHIBIT={tmp_path / "device-op.lock"}; STATE={root / "installed.sha"}
+LAST_APPLY={root / "last-apply"}; LAST_APPLY_NRESTARTS={root / "nrestarts"}; RECOVERY_PENDING={root / "rp"}; src_desc=test
 {_clock(text)}seen() {{ local h; if [ -e "$HOLD" ]; then read -r h < "$HOLD"; echo "$1 held $h" >> {trace}; else echo "$1 free" >> {trace}; fi; }}
 sleep() {{ seen "sleep $*"; }}
 pgrep() {{ seen pgrep; [ -e {tmp_path / "kid"} ] && echo 777; return 0; }}
@@ -134,7 +139,7 @@ systemctl() {{
 {LAP_STAND_INS if lap_stand_ins else ''}{stand_ins}
 """
     tail = 'echo "autoupdate: applying"\n' if install is None else 'echo "$remote_sha" > "$STATE"\n'
-    script = prelude + gate + tail + "systemctl restart tt-device-broker\n"
+    script = prelude + gate + ("" if applied else tail + "systemctl restart tt-device-broker\n")
     env = {
         "PATH": "/usr/bin:/bin",
         "TTDEV_HOLD_SETTLE_SEC": "7",
@@ -265,12 +270,13 @@ def test_an_idle_preemptable_job_is_handed_over_by_the_brokers_preempt_and_the_u
     """The idle command passes before the hold, under it and at each poll until the preempt starts; the job then ends
     and the lap goes on to install and restart, its hold standing."""
     events = {3: _health(tmp_path, "PREEMPTING 50s"), 4: _job_ends(tmp_path) + f"; rm -f {tmp_path / 'kid'}"}
-    done, trace, hold, runs = _preemptable_box(tmp_path, "true", events=events)
+    done, trace, hold, runs = _preemptable_box(tmp_path, "echo 'idle: y'", events=events, install="true", applied=True)
     assert done.returncode == 0, done.stderr
     assert "applying" in done.stdout + done.stderr and any(t.startswith("restart") for t in trace), trace
     assert any(t.startswith("restart held") for t in trace), "the restart came without the dispatch hold"
     assert runs == 3, "the idle command runs before the hold, under it and once before the preempt starts"
-    assert not _log(tmp_path), "an applying lap logs no deferral"
+    log = _log(tmp_path)
+    assert len(log) == 1 and " decision=applied " in log[0] and log[0].endswith("; idle_verdict=idle: y"), log
 
 
 def test_an_idle_command_that_says_busy_defers_and_leaves_no_hold(tmp_path):
@@ -317,27 +323,6 @@ def test_the_idle_commands_first_output_line_is_logged_with_a_busy_decision(tmp_
     assert re.search(r"idle_verdict=x{200}$", _log(long)[0]), _log(long)
 
 
-def test_the_idle_commands_first_output_line_is_logged_with_the_applied_decision(tmp_path):
-    """The verdict of the idle command the lap ran is carried to the restart's log line."""
-    text = _SCRIPT.read_text()
-    block = text[text.index("systemctl restart tt-device-broker\n") :]
-    log = tmp_path / "applied-line"
-    script = (
-        "set -u\ninstalled_sha=old111; remote_sha=new222; src_desc=test; idle_verdict='idle: no stream'\n"
-        f"LAST_APPLY_NRESTARTS={tmp_path}/n; RECOVERY_PENDING={tmp_path}/r\n"
-        f'systemctl() {{ return 0; }}\n{_clock(text)}au_log() {{ echo "$*" > {log}; }}\n{block}'
-    )
-    applied = subprocess.run(
-        ["bash", "-c", script],
-        capture_output=True,
-        text=True,
-        env={"PATH": "/usr/bin:/bin", "TT_DEVICE_MCP_HEALTH_DIR": str(tmp_path)},
-        timeout=30,
-    )
-    assert applied.returncode == 0, applied.stderr
-    assert log.read_text().startswith("applied ") and "; idle_verdict=idle: no stream" in log.read_text()
-
-
 def test_a_window_that_closes_before_the_preempt_releases_the_hold_with_no_preempt(tmp_path):
     """The owner takes the window back while the lap waits for the preempt: the hold goes at once and the lap defers."""
     window = tmp_path / "update-window"
@@ -347,19 +332,15 @@ def test_a_window_that_closes_before_the_preempt_releases_the_hold_with_no_preem
     assert not any(t.startswith("restart") for t in trace), trace
 
 
-def test_an_open_window_does_not_make_a_non_preemptable_job_interruptible(tmp_path):
+@pytest.mark.parametrize("window", [False, True], ids=["no window", "window open"])
+def test_a_non_preemptable_job_defers_without_asking_the_idle_command(tmp_path, window):
+    """An open update window never makes a non-preemptable job interruptible."""
     (tmp_path / "health").write_text('{"fsm_state": "healthy"}')
     runs = tmp_path / "idle-runs"
-    env = {"TTDEV_UPDATE_IDLE_CMD": f"echo x >> {runs}", "TTDEV_UPDATE_WINDOW_FILE": str(_window_file(tmp_path))}
+    env = {"TTDEV_UPDATE_IDLE_CMD": f"echo x >> {runs}"}
+    if window:
+        env["TTDEV_UPDATE_WINDOW_FILE"] = str(_window_file(tmp_path))
     done, trace, hold = _gate(tmp_path, kid=True, env=env)
-    _deferred(tmp_path, done, trace, hold)
-    assert "a non-preemptable job is running" in done.stderr and not runs.exists(), done.stderr
-
-
-def test_a_non_preemptable_job_defers_without_asking_the_idle_command(tmp_path):
-    (tmp_path / "health").write_text('{"fsm_state": "healthy"}')
-    runs = tmp_path / "idle-runs"
-    done, trace, hold = _gate(tmp_path, kid=True, env={"TTDEV_UPDATE_IDLE_CMD": f"echo x >> {runs}"})
     _deferred(tmp_path, done, trace, hold)
     assert "a non-preemptable job is running" in done.stderr and not runs.exists(), done.stderr
 
