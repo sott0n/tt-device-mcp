@@ -908,7 +908,7 @@ cooldown (spec 04 I65) holds longer.
   systemd read that fails counts as not stopping). Time to recover: unchanged for every fault
   class; the check costs at most three bounded systemd reads, only after a signal death.
 - **I66 — No broker poller reads a lost chip, or any chip while a reset step owns them.** Each read
-  of a chip's KMD sysfs telemetry (`tt_heartbeat`, `tt_aiclk`, ...) is a PCIe read of its BAR; on a
+  of a chip's KMD sysfs telemetry (`tt_heartbeat`, `tt_aiclk`, its hwmon power and temperature, ...) is a PCIe read of its BAR; on a
   chip that left the bus or hung it waits for the completion timeout, stalls a CPU core, and enough
   of them escalate to a machine check that resets the host. `health/chip_state.py` gates every
   poller read (`read_heartbeats`, `chip_sample`, `chip_snapshot`, so the sampler, `/health`,

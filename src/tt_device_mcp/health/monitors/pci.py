@@ -43,6 +43,16 @@ _CHIP_ATTRS = (
     "tt_card_type",
 )
 
+# The driver's hwmon attributes of each chip, read from the same telemetry table as tt_aiclk, as
+# (file, record key, divisor to the unit in the key): the power draw, the ASIC temperature, and the
+# power (TDP) and current (TDC) limits in force. A file the chip or driver lacks records null.
+_HWMON_ATTRS = (
+    ("power1_input", "power_w", 1_000_000),
+    ("temp1_input", "asic_temp_c", 1000),
+    ("power1_max", "tdp_limit_w", 1_000_000),
+    ("curr1_max", "tdc_limit_a", 1000),
+)
+
 PCI_DEVICES_DIR = Path(os.environ.get("TT_DEVICE_MCP_PCI_DIR", "/sys/bus/pci/devices"))
 
 
@@ -77,6 +87,14 @@ def _sum_aer(path: Path) -> Optional[int]:
 def _read_attr(path: Path) -> str:
     """One sysfs attribute read. For a chip's telemetry and link config this is a PCIe read of the chip."""
     return path.read_text()
+
+
+def _hwmon_dir(pci: Path) -> Optional[Path]:
+    """The chip's hwmon folder under its PCI device, or None. A directory listing: no chip read."""
+    try:
+        return next((d for d in sorted((pci / "hwmon").iterdir()) if d.name.startswith("hwmon")), None)
+    except OSError:
+        return None
 
 
 def chip_snapshot() -> dict:
@@ -133,6 +151,17 @@ def chip_snapshot() -> dict:
                 val = pcie_quiet.read_attr(pci / f, _read_attr)
                 if val is not None:
                     rec[key] = val
+            hwmon = None if lost else _hwmon_dir(pci)
+            for f, key, div in _HWMON_ATTRS:
+                if lost or chip_state.read_blocked(idx):
+                    lost = True
+                    break
+                try:
+                    val = _read_attr(hwmon / f).strip() if hwmon else ""
+                except OSError:
+                    val = ""
+                n = val.lstrip("-")
+                rec[key] = round(int(val) / div, 1) if n.isdigit() else None
             for f, key in (
                 ("aer_dev_correctable", "aer_correctable"),
                 ("aer_dev_nonfatal", "aer_nonfatal"),
