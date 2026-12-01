@@ -228,10 +228,22 @@ def test_a_busy_box_is_never_forced_by_the_time_it_has_waited(tmp_path):
 _JOB_SCOPE = "ttdev-job-j1.scope loaded active running broker job j1"
 
 
-def _preemptable_box(tmp_path, idle_cmd, *, label="PREEMPTABLE 5min", events=None, extra="", **kw):
+def _window_file(tmp_path):
+    window = tmp_path / "update-window"
+    window.write_text("")
+    return window
+
+
+def _preemptable_box(tmp_path, idle_cmd, *, label="PREEMPTABLE 5min", events=None, extra="", window=True, **kw):
+    """`window`: the serving owner's update window file exists (TTDEV_UPDATE_WINDOW_FILE is set to it); False leaves
+    the setting unset."""
     (tmp_path / "health").write_text('{"preempt": "%s", "preempt_job_id": "j1"}' % label)
     runs = tmp_path / "idle-runs"
     env = {"TTDEV_UPDATE_IDLE_CMD": f"echo x >> {runs}; {idle_cmd}"} if idle_cmd is not None else {}
+    if window == "missing":
+        env["TTDEV_UPDATE_WINDOW_FILE"] = str(tmp_path / "no-such-window")
+    elif window:
+        env["TTDEV_UPDATE_WINDOW_FILE"] = str(_window_file(tmp_path))
     cases = "".join(f"        {n}) {text} ;;\n" for n, text in (events or {}).items())
     stand_ins = f"""{extra}n=0
 sleep() {{ seen "sleep $*"; n=$((n+1)); case $n in
@@ -278,6 +290,49 @@ def test_a_preemptable_job_with_no_idle_command_set_defers(tmp_path):
     done, trace, hold, _ = _preemptable_box(tmp_path, None)
     _deferred(tmp_path, done, trace, hold)
     assert "no idle command is set" in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("window", [False, "missing"], ids=["setting unset", "file absent"])
+def test_a_warm_worker_with_no_window_defers_without_asking_the_idle_command(tmp_path, window):
+    """The default: a running job is never ended by an update. With the setting unset, or set to a file that is not
+    there, a warm worker whose idle command says idle is still busy: no hold, no preempt, and the command is not asked,
+    so the update waits for the worker to exit by itself."""
+    done, trace, hold, runs = _preemptable_box(tmp_path, "true", window=window)
+    _deferred(tmp_path, done, trace, hold)
+    assert "a job is running and no update window is open" in done.stderr and runs == 0, (done.stderr, runs)
+
+
+def test_an_open_window_still_lets_the_idle_command_say_busy(tmp_path):
+    """The window only lets the idle command decide: a stream or a job in flight (the command's exit 1) still defers."""
+    done, trace, hold, runs = _preemptable_box(tmp_path, "exit 1")
+    _deferred(tmp_path, done, trace, hold)
+    assert "the idle command exited 1" in done.stderr and runs == 1, (done.stderr, runs)
+
+
+def test_an_open_window_with_a_passing_idle_command_hands_the_worker_over(tmp_path):
+    events = {3: _health(tmp_path, "PREEMPTING 50s"), 4: _job_ends(tmp_path) + f"; rm -f {tmp_path / 'kid'}"}
+    done, trace, hold, runs = _preemptable_box(tmp_path, "true", events=events)
+    assert done.returncode == 0, done.stderr
+    assert any(t.startswith("restart held") for t in trace), trace
+    assert not _log(tmp_path), "an applying lap logs no deferral"
+
+
+def test_a_window_that_closes_before_the_preempt_releases_the_hold_with_no_preempt(tmp_path):
+    """The owner takes the window back while the lap waits for the preempt: the hold goes at once and the lap defers."""
+    window = tmp_path / "update-window"
+    done, trace, hold, runs = _preemptable_box(tmp_path, "true", events={2: f"rm -f {window}"})
+    _deferred(tmp_path, done, trace, hold, where="while waiting for the handover", held=True)
+    assert "the update window closed" in done.stderr, done.stderr
+    assert not any(t.startswith("restart") for t in trace), trace
+
+
+def test_an_open_window_does_not_make_a_non_preemptable_job_interruptible(tmp_path):
+    (tmp_path / "health").write_text('{"fsm_state": "healthy"}')
+    runs = tmp_path / "idle-runs"
+    env = {"TTDEV_UPDATE_IDLE_CMD": f"echo x >> {runs}", "TTDEV_UPDATE_WINDOW_FILE": str(_window_file(tmp_path))}
+    done, trace, hold = _gate(tmp_path, kid=True, env=env)
+    _deferred(tmp_path, done, trace, hold)
+    assert "a non-preemptable job is running" in done.stderr and not runs.exists(), done.stderr
 
 
 def test_a_non_preemptable_job_defers_without_asking_the_idle_command(tmp_path):
