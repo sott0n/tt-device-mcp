@@ -79,16 +79,14 @@ AER_STOP_WINDOW_SEC = 2.0
 # function, and the check went on reading it for 7 s; the port above the chip is the first to count a link that fails.
 # Only the root port, only during the broker's own check: an endpoint's isolated record stays under AER_STOP_COUNT.
 AER_CHECK_ROOT_STOP_COUNT = 1
-# Spec 03 I118: the fabric check's traffic ramp pauses when a chip's root port shows this many
+# Spec 03 I118: the fabric check's traffic ramp pauses when a chip's endpoint counts this many
 # corrected-AER records within AER_STOP_WINDOW_SEC while the broker's own fabric check runs —
-# below AER_STOP_COUNT, so a link taking correctable errors under all-link traffic is eased off
-# before it degrades to an off-bus drop. Every traced single-chip drop of this kind came
-# exactly here: seconds into all-link traffic at high AICLK, a ~14-corrected-AER burst in
-# 2 s on the chip's root port, then the chip left the bus.
+# below AER_STOP_COUNT, a rise I92 never stopped on. A root-port rise keeps its I92 stop
+# (AER_CHECK_ROOT_STOP_COUNT), whatever its class and count.
 AER_RAMP_PAUSE_COUNT = 2
-# The ramp pause budget: how long the traffic ramp may stay SIGSTOPped waiting for the port to go
-# quiet. A pause past it aborts the check (no verdict, FAIL), so the added check time stays bounded
-# and small — the normal case (one pause, port settles) costs at most RAMP_PAUSE_QUIET_SEC.
+# The ramp pause budget: how long the traffic ramp may stay SIGSTOPped waiting for the endpoint to go
+# quiet. A pause past it aborts the check as a FAIL (the hold stays), so the added check time stays
+# bounded and small — the normal case (one pause, endpoint settles) costs about AER_RAMP_PAUSE_QUIET_SEC.
 AER_RAMP_PAUSE_QUIET_SEC = 2.5
 AER_RAMP_PAUSE_MAX_SEC = 10.0
 # Spec 03 I95, 04 I112: how long the containment waits for the trigger-and-stop record's fsync before the PCI remove.
@@ -1744,8 +1742,8 @@ class CheckAerWatch:
         # {"chips", "reason", "since" (wall), "at" (watch clock), "readers"}; resolved by a later poll
         # within PENDING_STOP_CAP_SEC, or dropped once its readers are gone or a reset step starts (I92).
         self.pending_stop: Optional[dict] = None
-        # Spec 03 I118: the fabric check's ramp-guard latch, set on a root-port corrected-AER rise
-        # at the AER_RAMP_PAUSE_COUNT threshold while the check runs. The check's abort closure
+        # Spec 03 I118: the fabric check's ramp-guard latch, set on an endpoint corrected-AER rise
+        # at the AER_RAMP_PAUSE_COUNT threshold (below the I92 stop) while the check runs. The check's abort closure
         # polls it: the first hit SIGSTOPs the traffic child (the pause), a burst past the
         # budget or while already paused aborts the run. {"why": str, "at": watch clock, "hits": n}
         self.ramp_pause: Optional[dict] = None
@@ -1811,62 +1809,60 @@ class CheckAerWatch:
         paths = sig.get("paths") or {}
         roots = {path[-1] for path in paths.values() if path and len(path) > 1} if checking else set()
         hits = {}
-        hits_uncorr = {}
+        pause_hits = {}
         first = now
         for bdf in sorted({b for path in paths.values() for b in (path or ())}):
             v = aer.get(bdf)
             # The oldest read in the window that carries the function: both its total and its
-            # per-class counters, so the rise splits into corrected and uncorrectable parts.
+            # per-class counters, so a rise splits into corrected and uncorrectable parts.
             base = kbase = None
             for _, r, k in self._reads:
                 if r.get(bdf) is not None:
                     base, kbase = r[bdf], (k or {}).get(bdf)
                     break
+            if v is None or base is None:
+                continue
             need = AER_CHECK_ROOT_STOP_COUNT if bdf in roots else AER_STOP_COUNT
-            if v is None or base is None or v - base < need:
+            if v - base < need:
+                # Spec 03 I118: an endpoint's corrected-only rise below the stop count is the only
+                # rise the ramp pause acts on; every rise I92 stopped on before still stops.
+                now_k = kinds.get(bdf)
+                if (
+                    checking
+                    and bdf not in roots
+                    and v - base >= AER_RAMP_PAUSE_COUNT
+                    and isinstance(kbase, dict)
+                    and isinstance(now_k, dict)
+                    and (now_k.get("nonfatal", 0) + now_k.get("fatal", 0))
+                    - (kbase.get("nonfatal", 0) + kbase.get("fatal", 0))
+                    == 0
+                ):
+                    pause_hits[bdf] = v - base
                 continue
             hits[bdf] = v - base
-            # Spec 03 I118: the uncorrectable part of the rise decides stop versus ramp pause.
-            # Both sides of the window carry per-class counters on a real read; when either
-            # side does not (an older read, a stripped fixture), the split is unknown and the
-            # whole rise counts as uncorrectable — exactly the pre-I118 behaviour.
-            now_k = kinds.get(bdf)
-            if isinstance(kbase, dict) and isinstance(now_k, dict):
-                hits_uncorr[bdf] = (now_k.get("nonfatal", 0) + now_k.get("fatal", 0)) - (
-                    kbase.get("nonfatal", 0) + kbase.get("fatal", 0)
-                )
-            else:
-                hits_uncorr[bdf] = v - base
             # The first read in the window that counted the rise: the burst's first evidence.
             rose = next((t for t, r, _ in self._reads if (r.get(bdf) or base) > base), now)
             first = min(first, rose)
         self._reads.append((now, aer, kinds))
         if not hits:
-            # Spec 03 I118: the rise stopped — the ramp pause latch clears with it.
-            self.ramp_pause = None
+            if not pause_hits:
+                # Spec 03 I118: the rise stopped — the ramp pause latch clears with it.
+                self.ramp_pause = None
+            elif self.ramp_pause is None:
+                # The latch keeps its first "at" while the same burst continues: the check's
+                # abort closure reads a moved "at" as a *new* burst (an abort), so a burst
+                # still inside its window must not look like one.
+                rose = ", ".join(f"{b} +{n}" for b, n in pause_hits.items())
+                self.ramp_pause = {
+                    "why": f"corrected-AER rise on a chip endpoint ({rose} in {AER_STOP_WINDOW_SEC:g}s)",
+                    "at": now,
+                }
             return None
+        self.ramp_pause = None
         chips = sorted((c for c, path in paths.items() if set(path or ()) & set(hits)), key=int)
         self.last_chips = chips
         chip_state.note_evidence(chips, "aer_burst", time.time() - (now - first))
         rose = ", ".join(f"{b} +{n}" for b, n in hits.items())
-        # Spec 03 I118: a corrected-only rise on a root port, from AER_RAMP_PAUSE_COUNT up to
-        # AER_STOP_COUNT-1, while the broker's own check runs does not stop the run — the
-        # fabric check's traffic ramp pauses so the port settles, keeping the chip on the bus
-        # instead of losing it to the off-bus drop the burst heralds. A single corrected
-        # record stays I92's stop (AER_CHECK_ROOT_STOP_COUNT=1 semantics), and any
-        # uncorrectable record keeps I92's stop whatever its count.
-        if checking and all(
-            AER_RAMP_PAUSE_COUNT <= n < AER_STOP_COUNT and hits_uncorr.get(b, n) == 0 for b, n in hits.items()
-        ):
-            if self.ramp_pause is None:
-                # The latch keeps its first "at" while the same burst continues: the check's
-                # abort closure reads a moved "at" as a *new* burst (an abort), so a burst
-                # still inside its window must not look like one.
-                self.ramp_pause = {
-                    "why": f"corrected-AER rise on the root port of chip(s) {', '.join(chips)} ({rose} in {AER_STOP_WINDOW_SEC:g}s)",
-                    "at": now,
-                }
-            return None
         if not any(n >= AER_STOP_COUNT for n in hits.values()):
             return f"AER rise on the root port of chip(s) {', '.join(chips)} ({rose}) during the broker's check"
         return f"AER burst on chip(s) {', '.join(chips)} ({rose} in {AER_STOP_WINDOW_SEC:g}s)"

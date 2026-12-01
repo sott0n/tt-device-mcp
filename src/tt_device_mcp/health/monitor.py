@@ -42,19 +42,6 @@ from tt_device_mcp.health.pci_writer import PCI_WRITER
 from tt_device_mcp.health.post_reset import FABRIC_DEBT
 from tt_device_mcp.health.shutdown import CheckInterruptedByShutdown, interrupted_by_shutdown
 
-# telemetry.py imports this package, so it is loaded lazily where it is used (the ramp-pause
-# constants of spec 03 I118); a module-level import would be circular the other way round.
-_telemetry = None
-
-
-def _ramp_constants() -> "tuple":
-    global _telemetry
-    if _telemetry is None:
-        import tt_device_mcp.telemetry as _t
-
-        _telemetry = _t
-    return _telemetry.AER_RAMP_PAUSE_MAX_SEC, _telemetry.AER_RAMP_PAUSE_QUIET_SEC
-
 # How much of a fabric run's output the action-log row keeps for a run that got no healthy verdict: all of it, since the
 # validator's first error line (the cause) sits near the head and a wrapper's verdict at the tail. Only past this
 # ceiling, so a chatty validator cannot fill the disk, is the middle cut, keeping both ends.
@@ -1218,13 +1205,13 @@ class HealthMonitor:
                 {"ts": time.time() - (time.monotonic() - _t0), "pid": os.getpid(), "boot_id": _read_boot_id()},
                 "shutdown" if isinstance(e, CheckInterruptedByShutdown) else "cancelled",
             )
-            self._fabric_check_aer_record(None, "interrupted")
+            await self._fabric_check_aer_record(self._aer_before_check, "interrupted")
             raise
         finally:
             _fabric_inflight_end()
-        # Spec 03 I118: the per-root-port AER delta record for this check, after the verdict
+        # Spec 03 I118: the per-chip AER delta record for this check, after the verdict
         # events that verdict owns — a topology-mismatch record stays first in the journal.
-        self._fabric_check_aer_record(self._aer_before_check, None)
+        await self._fabric_check_aer_record(self._aer_before_check, None)
         metrics.probe_observed("fabric", _verdict_label(ok), time.monotonic() - _t0)
         self._note_fabric_verdict(ok, detail)
         return ok, detail
@@ -1256,36 +1243,35 @@ class HealthMonitor:
         return outcome if outcome and at >= since else ""
 
     def _asic_temps(self) -> dict:
-        """Each chip's asic_temp_c from hwmon (spec 03 I118): the telemetry the sampler already
-        reads, one sysfs read per chip, no device access."""
+        """Each chip's asic_temp_c from its hwmon temp file alone (spec 03 I118): one sysfs read per chip, none for a
+        read-blocked chip. Blocking: callers run it off the event loop."""
         try:
-            return {str(c): (r.get("asic_temp_c")) for c, r in pci.chip_snapshot(hwmon=True).items()}
+            return pci.asic_temps()
         except Exception:  # noqa: BLE001 - telemetry must never fail the check
             return {}
 
-    def _fabric_check_aer_record(self, before: dict, phase: Optional[str]) -> None:
+    async def _fabric_check_aer_record(self, before: Optional[dict], phase: Optional[str]) -> None:
         """Spec 03 I118: one ``fabric_check_aer`` event per fabric check, whatever its outcome —
-        the per-root-port AER delta across the run (endpoint AER included) and each chip's
+        the per-chip AER delta across the run (endpoint AER included) and each chip's
         ``asic_temp_c`` at the start and the end (or abort) of the check. Read-only sysfs telemetry."""
         # Imported lazily: pcie_aer pulls in recovery.pcie_guard, which imports this module.
         from tt_device_mcp.health.monitors import pcie_aer
 
         try:
-            after = pcie_aer.snapshot()
+            after = await asyncio.to_thread(pcie_aer.snapshot)
+            temps_end = await asyncio.to_thread(self._asic_temps)
             rows = pcie_aer.delta(before, after) if before is not None else []
             health_event(
                 "fabric_check_aer",
                 phase=phase if phase is not None else (self.check_phase or "unknown"),
                 chips=rows,
                 temps_start=self._temps_start,
-                temps_end=self._asic_temps(),
+                temps_end=temps_end,
                 totals=pcie_aer.totals(rows) if rows else {},
                 no_baseline=before is None,
             )
         except Exception:  # noqa: BLE001 - logging must never fail the check
             pass
-
-
 
     def fabric_verdict(self) -> dict:
         """The last fabric verdict, for the detail of every hold-lift and release event (spec 03 I78): ``result``
@@ -1357,65 +1343,72 @@ class HealthMonitor:
         latched_at = PCI_WRITER.latched_at
         wedged = {"why": ""}
         # Spec 03 I118: the traffic ramp guard. The watch thread (telemetry.CheckAerWatch)
-        # latches ramp_pause on a root-port corrected-AER rise below the stop threshold while
+        # latches ramp_pause on an endpoint corrected-AER rise below the I92 stop threshold while
         # this check runs. The abort closure below polls that latch: the first hit SIGSTOPs the
-        # traffic child (the pause), AER_RAMP_PAUSE_QUIET_SEC of quiet resumes it, a new burst
-        # while paused or a pause past AER_RAMP_PAUSE_MAX_SEC aborts the run (no verdict, the
-        # hold stays and bounded recovery owns the device).
-        ramp = {"paused": False, "at": 0.0, "why": "", "paused_at": 0.0}
-        RAMP_MAX_SEC, RAMP_QUIET_SEC = _ramp_constants()
+        # traffic child (the pause), AER_RAMP_PAUSE_QUIET_SEC after the last rise resumes it, a new
+        # burst while paused or a pause past AER_RAMP_PAUSE_MAX_SEC kills the traffic group and
+        # FAILS the check (never a pass, the hold stays and bounded recovery owns the device).
+        ramp = {"paused": False, "at": 0.0, "why": "", "paused_at": 0.0, "last_hit": 0.0, "abort": ""}
+        # telemetry.py imports this package, so it is loaded where it is used.
+        from tt_device_mcp import telemetry
+
+        RAMP_MAX_SEC, RAMP_QUIET_SEC = telemetry.AER_RAMP_PAUSE_MAX_SEC, telemetry.AER_RAMP_PAUSE_QUIET_SEC
 
         def _ramp_hit() -> dict:
             """The watch's live ramp latch for this run, if any (spec 03 I118)."""
             read = getattr(self._deps, "fabric_ramp_latch", None)
             return read() if read is not None else {}
 
+        def _signal_group(sig: int) -> bool:
+            proc = self.fabric_check_proc
+            if proc is None or getattr(proc, "returncode", None) is not None:
+                return False
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, OSError):
+                return False
+            return True
+
         def _abort() -> str:
             if PCI_WRITER.latched and PCI_WRITER.latched_at != latched_at:
                 wedged["why"] = wedged["why"] or f"PCI-wedged during the check: {PCI_WRITER.reason}"
+            if wedged["why"]:
+                return wedged["why"]
+            if ramp["abort"]:
+                return ramp["abort"]
             hit = _ramp_hit()
             now = time.monotonic()
             why = hit.get("why", "")
             at = float(hit.get("at", 0.0) or 0.0)
             if hit:
-                # A new latch (its "at" moved) while paused, or a pause past the budget, aborts.
-                if ramp["paused"] and (at > ramp["at"] or now - ramp["paused_at"] > RAMP_MAX_SEC):
-                    wedged["why"] = wedged["why"] or (
-                        f"AER rise on the ramp did not settle: {why}"
-                        if at > ramp["at"]
-                        else f"the traffic ramp stayed paused past {RAMP_MAX_SEC:g}s: {why}"
-                    )
-                    return wedged["why"]
-                if not ramp["paused"]:
-                    # First hit: SIGSTOP the traffic child for the pause; the next polls watch for quiet.
-                    proc = self.fabric_check_proc
-                    stopped = False
-                    if proc is not None and getattr(proc, "returncode", None) is None:
-                        try:
-                            os.killpg(proc.pid, signal.SIGSTOP)
-                            stopped = True
-                        except (ProcessLookupError, OSError):
-                            pass
-                    if not stopped:
-                        return ""  # nothing to pause; no pause state to leave behind
+                ramp["last_hit"] = now
+            # A pause past the budget, or a new latch (its "at" moved) while paused, aborts: the
+            # traffic group is killed (SIGKILL reaches a stopped group) and the check FAILS.
+            if ramp["paused"]:
+                if now - ramp["paused_at"] > RAMP_MAX_SEC:
+                    ramp["abort"] = f"the traffic ramp stayed paused past {RAMP_MAX_SEC:g}s: {ramp['why']}"
+                elif hit and at > ramp["at"]:
+                    ramp["abort"] = f"AER rise on the ramp did not settle: {why}"
+                if ramp["abort"]:
+                    _signal_group(signal.SIGKILL)
+                    return ramp["abort"]
+            if hit:
+                # First hit: SIGSTOP the traffic child for the pause; the next polls watch for quiet.
+                # Nothing to stop: no pause state to leave behind.
+                if not ramp["paused"] and _signal_group(signal.SIGSTOP):
                     ramp["paused"], ramp["at"], ramp["why"] = True, at, why
                     ramp["paused_at"] = now
                     health_event("fabric_ramp_paused", reason=why[:400])
                 return ""
             if ramp["paused"]:
-                quiet = now - ramp["paused_at"]
                 # Spec 03 I118: the pause holds while the watch keeps counting the same burst
-                # inside its window; only AER_RAMP_PAUSE_QUIET_SEC with no further rise resumes.
-                if quiet < RAMP_QUIET_SEC:
-                    return ""
-                proc = self.fabric_check_proc
-                if proc is not None and getattr(proc, "returncode", None) is None:
-                    try:
-                        os.killpg(proc.pid, signal.SIGCONT)
-                    except (ProcessLookupError, OSError):
-                        pass
-                ramp["paused"] = False
-                health_event("fabric_ramp_resumed", paused_for=round(quiet, 1))
+                # inside its window; only AER_RAMP_PAUSE_QUIET_SEC after the last poll that saw
+                # the rise resumes it.
+                quiet = now - ramp["last_hit"]
+                if quiet >= RAMP_QUIET_SEC:
+                    _signal_group(signal.SIGCONT)
+                    ramp["paused"] = False
+                    health_event("fabric_ramp_resumed", paused_for=round(quiet, 1))
             return wedged["why"]
 
         override = self._fabric_check_cmd()
@@ -1447,10 +1440,11 @@ class HealthMonitor:
             self.fabric_check_proc = proc
 
         desc = "" if override else fabric._validator_paths()[2]
-        # Spec 03 I118: per-root-port AER deltas and phase for this fabric check. The before
-        # snapshot is taken inside the run so every traffic path — first run, topology-mismatch
-        # rerun, operator override — gets its own delta row.
-        from tt_device_mcp.health.monitors import pcie_aer  # lazy: it imports recovery.pcie_guard, which imports this module
+        # Spec 03 I118: per-chip AER deltas and phase for this fabric check: one snapshot
+        # before the run (the record, taken by the wrapper, diffs it against one after).
+        from tt_device_mcp.health.monitors import (
+            pcie_aer,  # lazy: it imports recovery.pcie_guard, which imports this module
+        )
 
         aer_before = await asyncio.to_thread(pcie_aer.snapshot)
         self._temps_start = await asyncio.to_thread(self._asic_temps)
@@ -1477,10 +1471,6 @@ class HealthMonitor:
                 self._journal_skip_once("fabric_check_unavailable", "not_runnable", detail=str(e)[:400])
                 return None, f"skipped (fabric check not runnable: {e})"
 
-        # Spec 03 I118: one fabric check AER delta record, always — pass, fail, abort or
-        # kill. Deferred to the wrap helper so it lands after the verdict events a verdict
-        # owns (a topology-mismatch record must stay the first thing in the journal).
-
         dt = (datetime.now() - _t0).total_seconds()
         # Keep the whole thing: the validator names the failing links, and the 400-char detail
         # the journal carries truncates exactly the part naming them.
@@ -1490,6 +1480,8 @@ class HealthMonitor:
             return self._fabric_no_verdict(cmd, None, text, dt, wedged["why"])
         if self._fabric_killed:
             return self._fabric_no_verdict(cmd, rc, text, dt)
+        if ramp["abort"]:
+            return self._fabric_ramp_aborted(cmd, rc, text, dt, ramp["abort"])
         last = text.splitlines()[-1][:200] if text else "(no output)"
         if override:
             # An operator's own wrapper has already done its own interpretation and reports it
@@ -1515,6 +1507,8 @@ class HealthMonitor:
             # Read again after the traffic-only rerun (I45): a kill there is no verdict either (I82),
             # never a link fault or a missing-cable verdict (I47) from whatever the killed run printed.
             return self._fabric_no_verdict(cmd, rc, text, (datetime.now() - _t0).total_seconds())
+        if ramp["abort"]:
+            return self._fabric_ramp_aborted(cmd, rc, text, (datetime.now() - _t0).total_seconds(), ramp["abort"])
         # Traffic crossed every discovered link but ports of the descriptor are missing: a FAILED
         # check, never a lift (I71). The cached mismatch goes, so the next pass runs the descriptor
         # again and a reset that brought the link back reads clean.
@@ -1627,6 +1621,20 @@ class HealthMonitor:
         if log:
             log.warning(f"FABRIC-CHECK {detail}")
         return None, detail
+
+    def _fabric_ramp_aborted(self, cmd: str, rc: Optional[int], text: str, dt: float, why: str) -> tuple[bool, str]:
+        """A pass the ramp guard aborted (spec 03 I118): the traffic group was killed, and the check FAILED —
+        never a pass on the links it had seen, and no lift: the hold stays and the bounded recovery runs.
+        Its own cause in the journal, not the PCI-wedged one."""
+        self._write_action_log("[broker]fabric-check", cmd, dt, "failed", rc, output=_action_log_output(text))
+        self.last_fabric_ok = False
+        self.last_fabric_skipped = False
+        health_event("fabric_check_aborted", cause="aer_ramp_abort", reason=why[:400])
+        detail = f"fabric check FAILED ({dt:.0f}s): aborted on corrected-AER burst: {why[:400]}"
+        log = self._logger()
+        if log:
+            log.error(f"FABRIC-CHECK {detail}")
+        return False, detail
 
     async def _keep_skip_output(self, rc: int, text: str, reason: str, cmd: str) -> Optional[str]:
         """Freeze a no-verdict fabric run's exit code and output tail (``FABRIC_SKIP_OUTPUT_TAIL_BYTES``)
