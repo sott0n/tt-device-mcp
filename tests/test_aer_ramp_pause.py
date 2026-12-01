@@ -11,6 +11,8 @@ spawned: the watch is driven by folded reads, the check body by a stubbed fabric
 invokes the abort closure it was handed.
 """
 
+import signal  # the pause/resume signal assertions
+
 import pytest
 
 from tests.conftest import patch_health_event
@@ -139,7 +141,8 @@ def check_env(monkeypatch, health_deps):
 
     The stub stands where run_probe's poll loop stands: it calls ``abort()`` every
     ABORT_POLL_SEC of *fake* clock, which the abort closure reads through
-    ``time.monotonic`` in ``monitor``."""
+    ``time.monotonic`` in ``monitor``. ``os.killpg`` is recorded, never sent: the stubbed
+    runner's pid is not a real process group."""
     import tt_device_mcp.health.monitors.fabric as fabric_mod
     from tt_device_mcp.health.monitors.subproc import ABORT_POLL_SEC
 
@@ -148,16 +151,27 @@ def check_env(monkeypatch, health_deps):
     m = HealthMonitor(health_deps)
     latch = {"value": {}}
     hit_at = [0.0]
+    signals: list = []
     health_deps.fabric_ramp_latch = lambda: latch["value"]
     health_deps.quiesce_readers = lambda what, log: _nullcontext()
 
-    def build(abort_calls, plan):
+    def killpg(pgid, sig):
+        signals.append((pgid, int(sig)))
+
+    monkeypatch.setattr(mon.os, "killpg", killpg)
+
+
+    def build(abort_calls, plan, proc_returncode=None):
         """A fabric.check stub that calls abort() per the plan: (kind, seconds) tuples where
         kind is 'hit' (the latch holds a burst) or 'quiet' (latch empty); each plan second is
-        two abort polls on the fake clock, as run_probe would poll them."""
+        two abort polls on the fake clock, as run_probe would poll them. ``proc_returncode``
+        makes the tracked process one that already exited."""
 
         async def check(argv, env, *, timeout_sec, track, terminate, cwd, abort):
-            track(_Proc())
+            proc = _Proc()
+            if proc_returncode is not None:
+                proc.returncode = proc_returncode
+            track(proc)
             for kind, secs in plan:
                 if kind == "hit":
                     hit_at[0] += 1.0  # a fresh burst latches a fresh "at": the watch clears
@@ -177,7 +191,7 @@ def check_env(monkeypatch, health_deps):
 
         return check
 
-    return m, latch, build, monkeypatch, clock
+    return m, latch, build, monkeypatch, clock, signals
 
 
 def _nullcontext():
@@ -200,10 +214,32 @@ def _wire(monkeypatch, m, check, ramp_events):
     monkeypatch.setattr(mon, "health_event", lambda kind, **f: ramp_events.append((kind, f)))
 
 
+def _ramp_events_wire(monkeypatch, m, check, ramp_events):
+    """_wire plus the AER/temps stubs the record tests need: a snapshot that advances a
+    per-call counter chip "13" by a fixed delta, and a stable start/end temp pair."""
+    _wire(monkeypatch, m, check, ramp_events)
+    from tt_device_mcp.health.monitors import pcie_aer
+
+    calls = {"n": 0}
+
+    def snapshot(suspect=()):
+        calls["n"] += 1
+        return {"13": {"chip": 13, "aer": {"cor": calls["n"]}, "rp_aer": {"cor": calls["n"] * 2}}}
+
+    def delta(before, after):
+        return [{"chip": 13, "rp_aer": {"cor": 1}}] if before is not None else []
+
+    monkeypatch.setattr(pcie_aer, "snapshot", snapshot)
+    monkeypatch.setattr(pcie_aer, "delta", delta)
+    monkeypatch.setattr(pcie_aer, "totals", lambda rows: {"chips": len(rows)})
+    monkeypatch.setattr(m, "_asic_temps", lambda: {"13": 41.0})
+    return calls
+
+
 @pytest.mark.asyncio
 async def test_a_pause_resumes_after_quiet(check_env):
     """First hit SIGSTOPs the child, quiet resumes it, the run passes normally."""
-    m, latch, build, monkeypatch, clock = check_env
+    m, latch, build, monkeypatch, clock, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", 1.0), ("quiet", 4.0)])
     _wire(monkeypatch, m, check, ramp_events)
@@ -212,11 +248,12 @@ async def test_a_pause_resumes_after_quiet(check_env):
     kinds = [k for k, _ in ramp_events]
     assert "fabric_ramp_paused" in kinds and "fabric_ramp_resumed" in kinds, ramp_events
     assert abort_calls[-1] == "", "the run went on to its verdict"
+    assert (4242, signal.SIGSTOP) in signals and (4242, signal.SIGCONT) in signals, signals
 
 
 @pytest.mark.asyncio
 async def test_a_new_burst_while_paused_aborts_the_check(check_env):
-    m, latch, build, monkeypatch, clock = check_env
+    m, latch, build, monkeypatch, clock, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", 1.0), ("quiet", 0.5), ("hit", 1.0)])
     _wire(monkeypatch, m, check, ramp_events)
@@ -226,7 +263,7 @@ async def test_a_new_burst_while_paused_aborts_the_check(check_env):
 
 @pytest.mark.asyncio
 async def test_a_pause_past_the_budget_aborts(check_env):
-    m, latch, build, monkeypatch, clock = check_env
+    m, latch, build, monkeypatch, clock, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", AER_RAMP_PAUSE_MAX_SEC + 3)])
     _wire(monkeypatch, m, check, ramp_events)
@@ -237,7 +274,7 @@ async def test_a_pause_past_the_budget_aborts(check_env):
 @pytest.mark.asyncio
 async def test_an_abort_never_lifts_a_hold(check_env):
     """The task spec's explicit test: an aborted check is a FAIL that keeps the device held."""
-    m, latch, build, monkeypatch, clock = check_env
+    m, latch, build, monkeypatch, clock, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", AER_RAMP_PAUSE_MAX_SEC + 3)])
     _wire(monkeypatch, m, check, ramp_events)
@@ -246,3 +283,52 @@ async def test_an_abort_never_lifts_a_hold(check_env):
     assert m.last_fabric_ok is None, "no pass is recorded"
     rows = [(k, f) for k, f in ramp_events if k == "fabric_ramp_paused"]
     assert rows, "the pause itself is journalled"
+
+
+@pytest.mark.asyncio
+async def test_a_dead_traffic_child_latches_no_pause(check_env):
+    """A first hit on an already-finished child sends no SIGSTOP and latches no pause state."""
+    m, latch, build, monkeypatch, clock, signals = check_env
+    abort_calls, ramp_events = [], []
+    check = build(abort_calls, [("hit", 1.0), ("quiet", 1.0)], proc_returncode=0)
+    _wire(monkeypatch, m, check, ramp_events)
+    ok, detail = await m.verify_fabric_health(60)
+    assert ok is True, detail
+    assert not [s for s in signals if s[1] == signal.SIGSTOP], signals
+    assert "fabric_ramp_paused" not in [k for k, _ in ramp_events], ramp_events
+
+
+@pytest.mark.asyncio
+async def test_the_aer_record_marks_the_checks_own_window(check_env):
+    """Two checks back to back: each record carries that run's snapshot, not the previous
+    run's — the stale-baseline defect this test pins (I118)."""
+    m, latch, build, monkeypatch, clock, signals = check_env
+    abort_calls, ramp_events = [], []
+    check = build(abort_calls, [("quiet", 0.5)])
+    calls = _ramp_events_wire(monkeypatch, m, check, ramp_events)
+    ok, _ = await m.verify_fabric_health(60)
+    assert ok is True
+    recs = [f for k, f in ramp_events if k == "fabric_check_aer"]
+    assert len(recs) == 1, "one record per check"
+    assert recs[0]["chips"], "the delta row is present"
+    assert recs[0]["no_baseline"] is False and "13" in str(recs[0]["chips"])
+    first_calls = calls["n"]
+    ok, _ = await m.verify_fabric_health(60)  # a second check with a fresh baseline
+    recs = [f for k, f in ramp_events if k == "fabric_check_aer"]
+    assert len(recs) == 2 and calls["n"] > first_calls, "the second check snapshotted again"
+    assert recs[1]["temps_start"] == {"13": 41.0} and recs[1]["temps_end"] == {"13": 41.0}
+
+
+@pytest.mark.asyncio
+async def test_a_record_with_no_baseline_says_so(check_env):
+    """A check that exits before its run starts still records, flagged no-baseline."""
+    m, latch, build, monkeypatch, clock, signals = check_env
+    abort_calls, ramp_events = [], []
+    check = build(abort_calls, [("quiet", 0.5)])
+    _ramp_events_wire(monkeypatch, m, check, ramp_events)
+    import tt_device_mcp.health.monitors.pcie_aer as pa
+
+    monkeypatch.setattr(pa, "snapshot", lambda suspect=(): None)  # the body gets no baseline
+    await m._verify_fabric_health_timed(60)
+    recs = [f for k, f in ramp_events if k == "fabric_check_aer"]
+    assert len(recs) == 1 and recs[0]["no_baseline"] is True and recs[0]["chips"] == []

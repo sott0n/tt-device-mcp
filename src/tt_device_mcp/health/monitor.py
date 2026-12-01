@@ -418,6 +418,11 @@ class HealthMonitor:
         # The phase label ("startup", "pre-job", "post-job", ...) of the pass now running, so a
         # check started inside it can label its per-check records (spec 03 I118).
         self.check_phase: Optional[str] = None
+        # Spec 03 I118: the current check's AER snapshot and start temps. Set by the body once
+        # its run actually starts; the pre-initialised defaults keep the record well-defined on
+        # every exit path, including one that ends before the body sets them.
+        self._aer_before_check: Optional[dict] = None
+        self._temps_start: Optional[dict] = None
 
     def status(self) -> Optional[HealthState]:
         """The last probe pass, or None before one has ever run. Never blocks, never probes —
@@ -1197,9 +1202,13 @@ class HealthMonitor:
     async def _verify_fabric_health_timed(
         self, timeout_sec: float, *, light: bool = False
     ) -> tuple[Optional[bool], str]:
-        _aer_before = getattr(self, "_aer_before_check", None)
         _t0 = time.monotonic()
         _fabric_inflight_begin(self._fabric_check_cmd() or "built-in")
+        # Spec 03 I118: this check starts with no baseline; the body sets its own once its run
+        # actually starts. Reading it here, after the body, keeps the record against this run's
+        # snapshot even when the body raised or skipped the traffic pass.
+        self._aer_before_check = None
+        self._temps_start = None
         try:
             ok, detail = await self._verify_fabric_health_body(timeout_sec, **({"light": True} if light else {}))
         except asyncio.CancelledError as e:
@@ -1209,12 +1218,13 @@ class HealthMonitor:
                 {"ts": time.time() - (time.monotonic() - _t0), "pid": os.getpid(), "boot_id": _read_boot_id()},
                 "shutdown" if isinstance(e, CheckInterruptedByShutdown) else "cancelled",
             )
+            self._fabric_check_aer_record(None, "interrupted")
             raise
         finally:
             _fabric_inflight_end()
         # Spec 03 I118: the per-root-port AER delta record for this check, after the verdict
         # events that verdict owns — a topology-mismatch record stays first in the journal.
-        self._fabric_check_aer_record(_aer_before, None)
+        self._fabric_check_aer_record(self._aer_before_check, None)
         metrics.probe_observed("fabric", _verdict_label(ok), time.monotonic() - _t0)
         self._note_fabric_verdict(ok, detail)
         return ok, detail
@@ -1262,7 +1272,7 @@ class HealthMonitor:
 
         try:
             after = pcie_aer.snapshot()
-            rows = pcie_aer.delta(before, after)
+            rows = pcie_aer.delta(before, after) if before is not None else []
             health_event(
                 "fabric_check_aer",
                 phase=phase if phase is not None else (self.check_phase or "unknown"),
@@ -1270,6 +1280,7 @@ class HealthMonitor:
                 temps_start=self._temps_start,
                 temps_end=self._asic_temps(),
                 totals=pcie_aer.totals(rows) if rows else {},
+                no_baseline=before is None,
             )
         except Exception:  # noqa: BLE001 - logging must never fail the check
             pass
@@ -1378,11 +1389,15 @@ class HealthMonitor:
                 if not ramp["paused"]:
                     # First hit: SIGSTOP the traffic child for the pause; the next polls watch for quiet.
                     proc = self.fabric_check_proc
+                    stopped = False
                     if proc is not None and getattr(proc, "returncode", None) is None:
                         try:
                             os.killpg(proc.pid, signal.SIGSTOP)
+                            stopped = True
                         except (ProcessLookupError, OSError):
                             pass
+                    if not stopped:
+                        return ""  # nothing to pause; no pause state to leave behind
                     ramp["paused"], ramp["at"], ramp["why"] = True, at, why
                     ramp["paused_at"] = now
                     health_event("fabric_ramp_paused", reason=why[:400])
