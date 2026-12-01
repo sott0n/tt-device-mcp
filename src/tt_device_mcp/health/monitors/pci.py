@@ -97,9 +97,10 @@ def _hwmon_dir(pci: Path) -> Optional[Path]:
         return None
 
 
-def chip_snapshot() -> dict:
+def chip_snapshot(hwmon: bool = False) -> dict:
     """Everything the host knows about the chips. The telemetry attributes and link config are PCIe reads of each chip,
-    so a chip confirmed lost is listed without them (spec 03 I66).
+    so a chip confirmed lost is listed without them (spec 03 I66). Only ``hwmon=True`` (the job-end snapshot) adds
+    each chip's power, temperature and power limits, four more reads of the chip.
 
     This is the record that makes a post-mortem possible. When a chip wedges, the
     question is always "what was it doing beforehand" — was it hot, was it throttling,
@@ -151,14 +152,14 @@ def chip_snapshot() -> dict:
                 val = pcie_quiet.read_attr(pci / f, _read_attr)
                 if val is not None:
                     rec[key] = val
-            hwmon = None if lost else _hwmon_dir(pci)
-            for f, key, div in _HWMON_ATTRS:
+            hdir = _hwmon_dir(pci) if hwmon and not lost else None
+            for f, key, div in _HWMON_ATTRS if hwmon else ():
                 if lost or chip_state.read_blocked(idx):
                     lost = True
                     break
                 try:
-                    rec[key] = round(int(_read_attr(hwmon / f)) / div, 1)
-                except (OSError, ValueError, TypeError):
+                    rec[key] = None if hdir is None else round(int(_read_attr(hdir / f)) / div, 1)
+                except (OSError, ValueError):
                     rec[key] = None
             for f, key in (
                 ("aer_dev_correctable", "aer_correctable"),
@@ -183,7 +184,7 @@ def chip_snapshot_event(event: str, **fields) -> dict:
     would bury the decision log that makes the broker's behaviour auditable at a glance.
     The two are joined on the timestamp.
     """
-    chips = chip_snapshot()
+    chips = chip_snapshot(hwmon=True)
     rec = {
         "ts": time.time(),
         "iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

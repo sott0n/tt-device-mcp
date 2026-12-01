@@ -39,7 +39,7 @@ def _hwmon_reads(reads, idx):
 
 def test_the_snapshot_records_power_temperature_and_limits_in_their_units(sysfs):  # noqa: F811
     _hwmon(sysfs, 0)
-    rec = pci.chip_snapshot()["0"]
+    rec = pci.chip_snapshot(hwmon=True)["0"]
     assert {k: rec[k] for k in FIELDS} == {
         "power_w": 158.4,
         "asic_temp_c": 61.2,
@@ -51,7 +51,7 @@ def test_the_snapshot_records_power_temperature_and_limits_in_their_units(sysfs)
 
 def test_a_missing_file_or_hwmon_folder_records_null(sysfs):  # noqa: F811
     _hwmon(sysfs, 0, {"power1_input": "158400000", "temp1_input": "not-a-number"})
-    snap = pci.chip_snapshot()
+    snap = pci.chip_snapshot(hwmon=True)
     assert {k: snap["0"][k] for k in FIELDS} == {
         "power_w": 158.4,
         "asic_temp_c": None,
@@ -68,7 +68,7 @@ def test_a_lost_chip_s_hwmon_files_are_never_read(sysfs, monkeypatch):  # noqa: 
     sysfs["node"](1, ALL_ONES)
     chip_state.mark_lost(["1"], "test", chip_state.chip_nodes(["1"]))
     reads = _spy(monkeypatch)
-    snap = pci.chip_snapshot()
+    snap = pci.chip_snapshot(hwmon=True)
     assert snap["1"].get("lost") is True
     assert not any(k in snap["1"] for k in FIELDS)
     assert _hwmon_reads(reads, 1) == [], "read a lost chip's hwmon"
@@ -82,6 +82,15 @@ def test_a_fence_set_mid_hwmon_stops_the_next_read(sysfs, monkeypatch):  # noqa:
     monkeypatch.setattr(
         chip_state, "read_blocked", lambda idx: idx == "0" and len(_hwmon_reads(reads, 0)) >= 2 or real(idx)
     )
-    rec = pci.chip_snapshot()["0"]
+    rec = pci.chip_snapshot(hwmon=True)["0"]
     assert _hwmon_reads(reads, 0) == ["power1_input", "temp1_input"], "no read after the fence"
     assert rec["lost"] is True and rec["power_w"] == 158.4 and "tdp_limit_w" not in rec
+
+
+def test_a_default_snapshot_does_no_hwmon_read(sysfs, monkeypatch):  # noqa: F811
+    _hwmon(sysfs, 0)
+    reads = _spy(monkeypatch)
+    snap = pci.chip_snapshot()
+    assert _hwmon_reads(reads, 0) == [], "a default snapshot reads no hwmon file"
+    assert not any(k in snap["0"] for k in FIELDS)
+    assert not snap["0"].get("lost")
