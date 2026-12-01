@@ -282,7 +282,9 @@ def test_an_idle_command_that_says_busy_defers_and_leaves_no_hold(tmp_path):
 def test_an_idle_command_that_times_out_defers(tmp_path):
     done, trace, hold, runs = _preemptable_box(tmp_path, "echo 'busy: slow'; sleep 30", idle_timeout=1)
     _deferred(tmp_path, done, trace, hold)
-    assert "the idle command timed out after 1s" in done.stderr and "timed out after 1s" in _log(tmp_path)[0], done.stderr
+    assert (
+        "the idle command timed out after 1s" in done.stderr and "timed out after 1s" in _log(tmp_path)[0]
+    ), done.stderr
 
 
 def test_a_preemptable_job_with_no_idle_command_set_defers(tmp_path):
@@ -323,9 +325,15 @@ def test_the_idle_commands_first_output_line_is_logged_with_the_applied_decision
     script = (
         "set -u\ninstalled_sha=old111; remote_sha=new222; src_desc=test; idle_verdict='idle: no stream'\n"
         f"LAST_APPLY_NRESTARTS={tmp_path}/n; RECOVERY_PENDING={tmp_path}/r\n"
-        f"systemctl() {{ return 0; }}\n{_clock(text)}au_log() {{ echo \"$*\" > {log}; }}\n{block}"
+        f'systemctl() {{ return 0; }}\n{_clock(text)}au_log() {{ echo "$*" > {log}; }}\n{block}'
     )
-    applied = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "TT_DEVICE_MCP_HEALTH_DIR": str(tmp_path)}, timeout=30)
+    applied = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "TT_DEVICE_MCP_HEALTH_DIR": str(tmp_path)},
+        timeout=30,
+    )
     assert applied.returncode == 0, applied.stderr
     assert log.read_text().startswith("applied ") and "; idle_verdict=idle: no stream" in log.read_text()
 
