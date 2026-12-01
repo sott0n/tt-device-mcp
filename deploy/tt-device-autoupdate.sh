@@ -38,7 +38,8 @@
 # a running preemptable job's holder does not say it is idle (spec 08 I24). The holder says so through
 # an optional command, TTDEV_UPDATE_IDLE_CMD in /etc/default/tt-device-broker: run as root through
 # bash with a 15 s limit, exit 0 = no work in flight and nothing holds the box; any other exit, a
-# timeout, or no command set = busy. A busy lap logs `decision=deferred reason=busy` and which test
+# timeout, or no command set = busy. The first line of its stdout (printable, at most 200 characters)
+# is logged as idle_verdict=... on the deferred and applied lines. A busy lap logs `decision=deferred reason=busy` and which test
 # said so, and does nothing else, so a live job never feels the updater; the next lap looks again,
 # and no time bound forces an apply on a busy box. A running job is never ended by default: the update
 # waits until the job ends by itself (a deploy restart, a model switch). Only while the file named by
@@ -657,10 +658,18 @@ read_preempt() {
 # other exit, a timeout, or no command set, says busy: the safe default.
 IDLE_CMD="${TTDEV_UPDATE_IDLE_CMD:-}"
 IDLE_CMD_TIMEOUT=15
-idle_cmd_says_idle() {  # sets $idle_why when it does not
-    local rc=0
+# The first line of the command's stdout, printable characters only and at most 200, is kept in
+# $idle_verdict and logged with the lap's decision, so the log says why the holder said busy or idle.
+idle_verdict=""
+idle_cmd_says_idle() {  # sets $idle_why when it does not, and $idle_verdict from its output
+    local rc=0 out="${HOLD}.idle.$$"
+    idle_verdict=""
     [ -n "$IDLE_CMD" ] || { idle_why="no idle command is set"; return 1; }
-    timeout -k 2 "$IDLE_CMD_TIMEOUT" bash -c "$IDLE_CMD" >/dev/null 2>&1 </dev/null || rc=$?
+    timeout -k 2 "$IDLE_CMD_TIMEOUT" bash -c "$IDLE_CMD" >"$out" 2>/dev/null </dev/null || rc=$?
+    { IFS= read -r idle_verdict || :; } 2>/dev/null < "$out"
+    rm -f "$out" 2>/dev/null || true
+    idle_verdict="$(printf '%s' "$idle_verdict" | tr -cd '[:print:]')"
+    idle_verdict="${idle_verdict:0:200}"
     case "$rc" in
         0) return 0 ;;
         124|137) idle_why="the idle command timed out after ${IDLE_CMD_TIMEOUT}s" ;;
@@ -676,7 +685,7 @@ window_open() { [ -n "$WINDOW_FILE" ] && [ -e "$WINDOW_FILE" ]; }
 defer_busy() {  # <where> <which test said busy>
     rm -f "$HOLD" 2>/dev/null || true
     echo "autoupdate: $1: busy ($2; children=$kids holders=$holders scopes=${scopes:-0} queued=$queued); nothing drained or restarted, any hold released, the next lap retries" >&2
-    au_log deferred "busy (children=$kids holders=$holders scopes=${scopes:-0} queued=$queued) $1: $2; no drain, preempt or restart, any hold released, the next lap retries"
+    au_log deferred "busy (children=$kids holders=$holders scopes=${scopes:-0} queued=$queued) $1: $2; no drain, preempt or restart, any hold released, the next lap retries${idle_verdict:+; idle_verdict=$idle_verdict}"
     exit 0
 }
 # The busy test, on the counts count_busy just made. Idle: returns with handover=0. A running job the
@@ -897,7 +906,7 @@ rm -f "$RECOVERY_PENDING" 2>/dev/null || true
 systemctl show tt-device-broker -p NRestarts --value > "$LAST_APPLY_NRESTARTS" 2>/dev/null || true
 if [ "$restart_rc" -eq 0 ]; then
     echo "autoupdate: broker restarted at ${remote_sha:0:9} (via $src_desc)" >&2
-    au_log applied "broker restarted${recovery_why:+ (into a recovery: $recovery_why)}; restart needed: ${why_restart:-unknown}"
+    au_log applied "broker restarted${recovery_why:+ (into a recovery: $recovery_why)}; restart needed: ${why_restart:-unknown}${idle_verdict:+; idle_verdict=$idle_verdict}"
 else
     echo "autoupdate: broker restart at ${remote_sha:0:9} failed (rc=$restart_rc, via $src_desc); reconcile starts it" >&2
     au_log failed "broker restart failed (exit $restart_rc)"

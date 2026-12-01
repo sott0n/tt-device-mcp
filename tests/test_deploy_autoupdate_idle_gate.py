@@ -302,6 +302,44 @@ def test_a_warm_worker_with_no_window_defers_without_asking_the_idle_command(tmp
     assert "a job is running and no update window is open" in done.stderr and runs == 0, (done.stderr, runs)
 
 
+def test_the_idle_commands_first_output_line_is_logged_with_a_busy_decision(tmp_path):
+    """The log says why the holder said busy: its first stdout line, sanitized and capped at 200 characters."""
+    done, trace, hold, runs = _preemptable_box(tmp_path, "printf 'busy: stream s1\\033[0m\\nsecond line\\n'; exit 1")
+    _deferred(tmp_path, done, trace, hold)
+    assert "; idle_verdict=busy: stream s1[0m" in _log(tmp_path)[0], _log(tmp_path)
+    assert "second line" not in _log(tmp_path)[0]
+    long = tmp_path / "long"
+    long.mkdir()
+    done, trace, hold, runs = _preemptable_box(long, "printf 'x%.0s' $(seq 300); exit 1")
+    _deferred(long, done, trace, hold)
+    assert re.search(r"idle_verdict=x{200}$", _log(long)[0]), _log(long)
+
+
+def test_the_idle_commands_first_output_line_is_logged_with_the_applied_decision(tmp_path):
+    """An idle holder's line reaches the applied line: the idle command ran in the lap, the lap carries its verdict to
+    the restart's log line."""
+    events = {3: _health(tmp_path, "PREEMPTING 50s"), 4: _job_ends(tmp_path) + f"; rm -f {tmp_path / 'kid'}"}
+    done, trace, hold, runs = _preemptable_box(tmp_path, "echo 'idle: no stream'", events=events)
+    assert done.returncode == 0, done.stderr
+    text = _SCRIPT.read_text()
+    block = text[text.index("systemctl restart tt-device-broker\n") :]
+    log = tmp_path / "applied-line"
+    script = (
+        "set -u\ninstalled_sha=old111; remote_sha=new222; src_desc=test; idle_verdict='idle: no stream'\n"
+        f"LAST_APPLY_NRESTARTS={tmp_path}/n; RECOVERY_PENDING={tmp_path}/r\n"
+        f"systemctl() {{ return 0; }}\n{_clock(text)}au_log() {{ echo \"$*\" > {log}; }}\n{block}"
+    )
+    applied = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "TT_DEVICE_MCP_HEALTH_DIR": str(tmp_path)}, timeout=30)
+    assert applied.returncode == 0, applied.stderr
+    assert log.read_text().startswith("applied ") and "; idle_verdict=idle: no stream" in log.read_text()
+
+
+def test_a_timed_out_idle_command_still_logs_the_timeout_reason(tmp_path):
+    done, trace, hold, runs = _preemptable_box(tmp_path, "echo 'busy: slow'; sleep 30", idle_timeout=1)
+    _deferred(tmp_path, done, trace, hold)
+    assert "the idle command timed out after 1s" in _log(tmp_path)[0], _log(tmp_path)
+
+
 def test_an_open_window_still_lets_the_idle_command_say_busy(tmp_path):
     """The window only lets the idle command decide: a stream or a job in flight (the command's exit 1) still defers."""
     done, trace, hold, runs = _preemptable_box(tmp_path, "exit 1")
