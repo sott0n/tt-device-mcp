@@ -157,11 +157,9 @@ def chip_snapshot() -> dict:
                     lost = True
                     break
                 try:
-                    val = _read_attr(hwmon / f).strip() if hwmon else ""
-                except OSError:
-                    val = ""
-                n = val.lstrip("-")
-                rec[key] = round(int(val) / div, 1) if n.isdigit() else None
+                    rec[key] = round(int(_read_attr(hwmon / f)) / div, 1)
+                except (OSError, ValueError, TypeError):
+                    rec[key] = None
             for f, key in (
                 ("aer_dev_correctable", "aer_correctable"),
                 ("aer_dev_nonfatal", "aer_nonfatal"),
