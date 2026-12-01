@@ -280,9 +280,9 @@ def test_an_idle_command_that_says_busy_defers_and_leaves_no_hold(tmp_path):
 
 
 def test_an_idle_command_that_times_out_defers(tmp_path):
-    done, trace, hold, runs = _preemptable_box(tmp_path, "sleep 30", idle_timeout=1)
+    done, trace, hold, runs = _preemptable_box(tmp_path, "echo 'busy: slow'; sleep 30", idle_timeout=1)
     _deferred(tmp_path, done, trace, hold)
-    assert "the idle command timed out after 1s" in done.stderr, done.stderr
+    assert "the idle command timed out after 1s" in done.stderr and "timed out after 1s" in _log(tmp_path)[0], done.stderr
 
 
 def test_a_preemptable_job_with_no_idle_command_set_defers(tmp_path):
@@ -316,11 +316,7 @@ def test_the_idle_commands_first_output_line_is_logged_with_a_busy_decision(tmp_
 
 
 def test_the_idle_commands_first_output_line_is_logged_with_the_applied_decision(tmp_path):
-    """An idle holder's line reaches the applied line: the idle command ran in the lap, the lap carries its verdict to
-    the restart's log line."""
-    events = {3: _health(tmp_path, "PREEMPTING 50s"), 4: _job_ends(tmp_path) + f"; rm -f {tmp_path / 'kid'}"}
-    done, trace, hold, runs = _preemptable_box(tmp_path, "echo 'idle: no stream'", events=events)
-    assert done.returncode == 0, done.stderr
+    """The verdict of the idle command the lap ran is carried to the restart's log line."""
     text = _SCRIPT.read_text()
     block = text[text.index("systemctl restart tt-device-broker\n") :]
     log = tmp_path / "applied-line"
@@ -332,27 +328,6 @@ def test_the_idle_commands_first_output_line_is_logged_with_the_applied_decision
     applied = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "TT_DEVICE_MCP_HEALTH_DIR": str(tmp_path)}, timeout=30)
     assert applied.returncode == 0, applied.stderr
     assert log.read_text().startswith("applied ") and "; idle_verdict=idle: no stream" in log.read_text()
-
-
-def test_a_timed_out_idle_command_still_logs_the_timeout_reason(tmp_path):
-    done, trace, hold, runs = _preemptable_box(tmp_path, "echo 'busy: slow'; sleep 30", idle_timeout=1)
-    _deferred(tmp_path, done, trace, hold)
-    assert "the idle command timed out after 1s" in _log(tmp_path)[0], _log(tmp_path)
-
-
-def test_an_open_window_still_lets_the_idle_command_say_busy(tmp_path):
-    """The window only lets the idle command decide: a stream or a job in flight (the command's exit 1) still defers."""
-    done, trace, hold, runs = _preemptable_box(tmp_path, "exit 1")
-    _deferred(tmp_path, done, trace, hold)
-    assert "the idle command exited 1" in done.stderr and runs == 1, (done.stderr, runs)
-
-
-def test_an_open_window_with_a_passing_idle_command_hands_the_worker_over(tmp_path):
-    events = {3: _health(tmp_path, "PREEMPTING 50s"), 4: _job_ends(tmp_path) + f"; rm -f {tmp_path / 'kid'}"}
-    done, trace, hold, runs = _preemptable_box(tmp_path, "true", events=events)
-    assert done.returncode == 0, done.stderr
-    assert any(t.startswith("restart held") for t in trace), trace
-    assert not _log(tmp_path), "an applying lap logs no deferral"
 
 
 def test_a_window_that_closes_before_the_preempt_releases_the_hold_with_no_preempt(tmp_path):

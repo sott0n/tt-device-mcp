@@ -580,7 +580,7 @@ hold_write() {
     local t; au_now t
     { echo "$$ $t" > "$HOLD.$$" && mv -f "$HOLD.$$" "$HOLD"; } 2>/dev/null || true
 }
-[ ! -d "${HOLD%/*}" ] || trap 'rm -f "$HOLD" "$HOLD.$$" 2>/dev/null || true' EXIT
+[ ! -d "${HOLD%/*}" ] || trap 'rm -f "$HOLD" "$HOLD.$$" "$HOLD.idle.$$" 2>/dev/null || true' EXIT
 
 # Idle gate (spec 08 I24), always on. A running job is re-adopted across a restart
 # (tests/test_readopt.py), but the restart still costs it: the socket drops for seconds under a
