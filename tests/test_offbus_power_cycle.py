@@ -627,6 +627,30 @@ def test_the_manual_recovery_check_ignores_the_cut_first_line_of_a_partial_read(
     assert p.returncode == 1, p.stdout
 
 
+@pytest.mark.parametrize(
+    "stamp, rc",
+    [("Dec 31 23:55:00", 0), ("Dec 30 12:00:00", 1)],
+    ids=["december-reboot-inside-the-window", "december-reboot-long-ago"],
+)
+def test_the_manual_recovery_check_reads_december_stamps_as_last_year_in_early_january(
+    tmp_path, monkeypatch, stamp, rc
+):
+    """auth.log's syslog stamps have no year: on 1 January 00:10 a December line is last year's, so only
+    the one inside the window counts, never a line that reads as a time ahead of now."""
+    now = datetime(datetime.now().year, 1, 1, 0, 10).timestamp()
+    shim = tmp_path / "bin" / "date"
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\n[ "$*" = "+%s" ] && echo {int(now)} && exit\nexec /usr/bin/date "$@"\n')
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("TT_MANUAL_RECOVERY_JOURNALCTL", _journal(tmp_path, []))
+    log = tmp_path / "auth.log"
+    log.write_text(f"{stamp} {_SUDO_REBOOT}")
+    monkeypatch.setenv("TT_MANUAL_RECOVERY_AUTHLOG", str(log))
+    p = subprocess.run(["bash", _CHECK, "30"], capture_output=True, text=True)
+    assert p.returncode == rc, p.stderr
+
+
 def test_the_manual_recovery_check_cannot_answer_on_an_unreadable_journal(tmp_path, monkeypatch):
     monkeypatch.setenv("TT_MANUAL_RECOVERY_JOURNALCTL", _journal(tmp_path, ["Failed to open journal"], rc=1))
     assert subprocess.run(["bash", _CHECK], capture_output=True).returncode == 2
