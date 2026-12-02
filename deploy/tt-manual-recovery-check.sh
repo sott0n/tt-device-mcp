@@ -6,7 +6,7 @@
 # host right now? The broker stands back from its own off-bus power cycle while this says yes.
 #
 # Looks in the sudo journal and in auth.log (TT_MANUAL_RECOVERY_AUTHLOG, default /var/log/auth.log,
-# skipped only when absent) for a sudo-run reboot, poweroff, shutdown, halt, kexec or an ipmitool
+# skipped only when absent; read from its end, as far back as the window) for a sudo-run reboot, poweroff, shutdown, halt, kexec or an ipmitool
 # power action (chassis power cycle/reset/off/on/soft, mc reset, a raw chassis-control or BMC reset)
 # within the last TT_MANUAL_RECOVERY_WINDOW_MIN minutes (default 30). Read-only BMC queries
 # (sensor, sdr, fru, chassis power status, dcmi power reading) do not count.
@@ -33,7 +33,7 @@ if printf '%s\n' "$out" | grep -qiE "$hidden"; then
     exit 2
 fi
 recovery() {
-    grep -E 'COMMAND=' | grep -E \
+    grep -aE 'COMMAND=' | grep -aE \
         -e '(^|[/ =])(reboot|poweroff|shutdown|halt|kexec)( |$)' \
         -e 'systemctl +(reboot|poweroff|halt|kexec)' \
         -e 'ipmitool .*power +(cycle|reset|off|on|soft)( |$)' \
@@ -47,21 +47,40 @@ if [ -z "$hit" ] && [ -e "$authlog" ] && [ ! -r "$authlog" ]; then
     echo "auth.log unreadable: $authlog" >&2
     exit 2
 fi
+# Epoch seconds of an auth.log line's stamp; auth.log stamps lines either RFC 3339
+# (2026-10-13T19:34:12.5+00:00) or syslog style (Oct 13 19:34:12). Fails when the stamp does not parse.
+line_epoch() {
+    local -a f
+    # Split into words without glob expansion: a '*' in a line must not expand to file names.
+    read -ra f <<< "$1"
+    case "${f[0]:-}" in [0-9]*) date -d "${f[0]}" +%s 2>/dev/null ;; *) date -d "${f[0]:-} ${f[1]:-} ${f[2]:-}" +%s 2>/dev/null ;; esac
+}
 if [ -z "$hit" ] && [ -e "$authlog" ]; then
-    # auth.log stamps lines either RFC 3339 (2026-10-13T19:34:12.5+00:00) or syslog style
-    # (Oct 13 19:34:12); a line whose stamp does not parse is skipped. grep exits 1 when no line
-    # matches; above that it could not read the file, which leaves the answer unknown.
-    sudo_lines="$(grep -a 'sudo' "$authlog")"
+    # auth.log can be hundreds of MB and the broker allows this check only a few seconds, so read it
+    # from the end: start with a few MB and grow the read until its first whole line is older than the
+    # window (or it is the whole file). A line whose stamp does not parse is skipped. grep exits 1 when
+    # no line matches; above that it could not read the file, which leaves the answer unknown.
+    cutoff=$(( $(date +%s) - window * 60 ))
+    size="$(stat -c %s "$authlog")" || { echo "auth.log unreadable: $authlog" >&2; exit 2; }
+    chunk=$(( 4 * 1024 * 1024 ))
+    while :; do
+        text="$(tail -c "$chunk" "$authlog")" || { echo "auth.log unreadable: $authlog" >&2; exit 2; }
+        [ "$chunk" -ge "$size" ] && break
+        # The first line of a partial read is cut short: judge the window by the lines after it.
+        while IFS= read -r line; do
+            t="$(line_epoch "$line")" && break
+        done < <(head -n 51 <<< "$text" | tail -n +2)
+        [ -n "${t:-}" ] && [ "$t" -lt "$cutoff" ] && break
+        t=""
+        chunk=$(( chunk * 4 ))
+    done
+    sudo_lines="$(printf '%s\n' "$text" | grep -a 'sudo')"
     if [ "$?" -gt 1 ]; then
         echo "auth.log unreadable: $authlog" >&2
         exit 2
     fi
-    cutoff=$(( $(date +%s) - window * 60 ))
     while IFS= read -r line; do
-        # Split into words without glob expansion: a '*' in a line must not expand to file names.
-        read -ra f <<< "$line"
-        case "${f[0]:-}" in [0-9]*) ts="${f[0]}" ;; *) ts="${f[0]:-} ${f[1]:-} ${f[2]:-}" ;; esac
-        t="$(date -d "$ts" +%s 2>/dev/null)" || continue
+        t="$(line_epoch "$line")" || continue
         [ "$t" -ge "$cutoff" ] && hit="$line"
     done < <(printf '%s\n' "$sudo_lines" | recovery | tail -n 50)
 fi

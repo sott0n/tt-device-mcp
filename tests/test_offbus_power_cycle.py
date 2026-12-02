@@ -10,7 +10,9 @@ may run a real power-cycle command (conftest makes the real one a tripwire)."""
 
 import json
 import os
+import shutil
 import subprocess
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -559,6 +561,52 @@ def test_the_manual_recovery_check_reads_auth_log_within_the_window(tmp_path, mo
     p = subprocess.run(["bash", _CHECK, "30"], capture_output=True, text=True)
     assert p.returncode == rc, p.stderr
     assert ("COMMAND=/usr/sbin/reboot" in p.stdout) == (rc == 0)
+
+
+_SUDO_LS = "host sudo:   ops : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/ls\n"
+_SUDO_REBOOT = "host sudo:   ops : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/sbin/reboot\n"
+
+
+@pytest.fixture(scope="module")
+def old_auth_log(tmp_path_factory):
+    """200 MB of sudo lines from two days ago, with an old reboot among them."""
+    path = tmp_path_factory.mktemp("authlog") / "old.log"
+    block = (f"{_stamp(2 * 24 * 60)} {_SUDO_LS}" * 4000 + f"{_stamp(2 * 24 * 60)} {_SUDO_REBOOT}").encode()
+    with open(path, "wb") as f:
+        for _ in range(200 * 1024 * 1024 // len(block)):
+            f.write(block)
+    return path
+
+
+@pytest.mark.parametrize("reboot_ago_min, rc", [(5, 0), (90, 1)], ids=["recent-reboot", "old-reboot"])
+def test_the_manual_recovery_check_stays_fast_on_a_huge_auth_log(
+    tmp_path, monkeypatch, old_auth_log, reboot_ago_min, rc
+):
+    """The broker stops waiting for the check after a few seconds, so a host whose auth.log is hundreds
+    of MB must not be read whole, and the answer must stay what a whole read gives."""
+    monkeypatch.setenv("TT_MANUAL_RECOVERY_JOURNALCTL", _journal(tmp_path, []))
+    log = tmp_path / "auth.log"
+    shutil.copyfile(old_auth_log, log)
+    with open(log, "a") as f:
+        f.write(f"{_stamp(reboot_ago_min)} {_SUDO_REBOOT}{_stamp(1)} {_SUDO_LS}")
+    monkeypatch.setenv("TT_MANUAL_RECOVERY_AUTHLOG", str(log))
+    t0 = time.monotonic()
+    p = subprocess.run(["bash", _CHECK, "30"], capture_output=True, text=True)
+    elapsed = time.monotonic() - t0
+    assert p.returncode == rc, p.stderr
+    assert elapsed < 4, f"the check took {elapsed:.1f}s on a {log.stat().st_size >> 20} MB auth.log"
+
+
+def test_the_manual_recovery_check_reads_back_past_a_busy_window_in_auth_log(tmp_path, monkeypatch):
+    """When more than the first read of recent lines follows the reboot, the read grows until it covers the window."""
+    monkeypatch.setenv("TT_MANUAL_RECOVERY_JOURNALCTL", _journal(tmp_path, []))
+    log = tmp_path / "auth.log"
+    filler = f"{_stamp(1)} {_SUDO_LS}" * 100_000  # about 14 MB inside the window
+    log.write_text(f"{_stamp(2 * 24 * 60)} {_SUDO_LS}{_stamp(25)} {_SUDO_REBOOT}{filler}")
+    monkeypatch.setenv("TT_MANUAL_RECOVERY_AUTHLOG", str(log))
+    p = subprocess.run(["bash", _CHECK, "30"], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert "COMMAND=/usr/sbin/reboot" in p.stdout
 
 
 def test_the_manual_recovery_check_cannot_answer_on_an_unreadable_journal(tmp_path, monkeypatch):
