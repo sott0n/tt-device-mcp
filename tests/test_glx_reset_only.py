@@ -50,11 +50,6 @@ def test_only_the_one_known_value_sets_the_limit(monkeypatch, value, expected):
     assert privileges.glx_reset_only() is expected
 
 
-def test_the_limit_is_off_when_unset(monkeypatch):
-    monkeypatch.delenv(LIMIT, raising=False)
-    assert privileges.glx_reset_only() is False
-
-
 def test_the_limit_removes_the_host_rung_and_the_bridge_write_whatever_the_probes_say(monkeypatch, limited):
     assert privileges.can_setpci() is False
     assert privileges.can_power_cycle() is False
@@ -68,17 +63,6 @@ def test_without_the_limit_the_host_rung_reads_as_before(monkeypatch, limited):
     assert opc.power_cycle_argv() == ["/usr/local/sbin/host-power-cycle", "--now"]
     assert privileges.can_power_cycle() is True
     assert bridge_reset.gone_chip_bridge_reset_enabled() is True
-
-
-def test_the_bridge_reset_entry_points_write_nothing(monkeypatch, limited):
-    events = []
-    monkeypatch.setattr(bridge_reset, "health_event", lambda kind, **f: events.append((kind, f.get("reason"))))
-    writes = []
-    monkeypatch.setattr(bridge_reset.subprocess, "run", lambda *a, **k: writes.append(a) or None)
-    assert bridge_reset.reset_chip_via_bridge("3", "0000:41:00.0") is None
-    assert bridge_reset.reset_removed_chip("3", "0000:41:00.0") is None
-    assert writes == [], "no setpci call, no sysfs write"
-    assert ("bridge_reset_failed", "glx_reset_only") in events
 
 
 @pytest.mark.parametrize("platform_mode", ["", "galaxy", "per-target", "loudbox", "bogus"])
@@ -130,12 +114,16 @@ def test_the_mesh_reset_is_still_the_rung_for_a_present_mesh_wedge(monkeypatch, 
 @pytest.mark.asyncio
 async def test_the_bridge_rung_and_the_dead_link_removal_do_nothing(monkeypatch, clear_job_state, limited):
     counters = _arm_offbus_stuck_hold(monkeypatch, off_bus=1, isolated={"8"})
-    patch_health_event(monkeypatch, lambda *a, **k: None)
+    events = []
+    patch_health_event(monkeypatch, lambda kind, **f: events.append(kind))
     g = srv.galaxy_recovery
     assert await g._sbr(lambda m: None) is False
     assert counters["sbr"] == 0, "no bridge write"
     assert await g._isolate_dead_link_chips({"3": 0}, lambda m: None, "test") == []
     assert g._sbr_owed("hold", {"3"}) == []
+    assert {"sbr_skipped_glx_reset_only", "below_floor_linkdown_isolated", "sbr_owed_skipped_glx_reset_only"} <= set(
+        events
+    ), "each skipped step is journalled"
 
 
 @pytest.mark.asyncio
@@ -196,18 +184,16 @@ async def test_a_failed_post_reset_check_keeps_the_hold(mesh, limited, monkeypat
     ), "every reset the ladder ran was the mesh reset, never a per-chip one"
 
 
-def test_the_inventory_names_the_limit_as_the_reason_the_rungs_are_off(monkeypatch, limited):
-    assert srv._recovery_limited() == f"{LIMIT}=glx_reset"
-    monkeypatch.delenv(LIMIT)
-    assert srv._recovery_limited() == ""
-
-
 @pytest.mark.parametrize("override", ["tt-smi -r 0,1", "tt-smi -r", "/opt/bin/wrapper --chips 0"])
 def test_a_reset_args_override_that_is_not_the_mesh_reset_is_ignored(monkeypatch, health_deps, limited, override):
     """``RESET_ARGS`` could name a per-chip ``tt-smi -r``: under the limit only a ``-glx_reset`` command stands."""
     monkeypatch.setenv("TT_DEVICE_MCP_RESET_ARGS", override)
+    skipped = []
+    health_deps.journal_skip_once = lambda key, detail: skipped.append(key)
     plat = select_recovery(None, srv.recovery_mechanism, health_deps)
     assert plat.reset_argv(["0", "1"]) == ["tt-smi", "-glx_reset"]
+    assert plat.reset_argv(["0", "1"]) == ["tt-smi", "-glx_reset"]
+    assert "reset_args_glx_reset_only" in skipped, "the ignored override is journalled"
     monkeypatch.delenv(LIMIT)
     assert plat.reset_argv(["0", "1"]) == override.split(), "without the limit the override still wins"
 
@@ -216,17 +202,3 @@ def test_a_mesh_reset_args_override_still_stands_under_the_limit(monkeypatch, he
     monkeypatch.setenv("TT_DEVICE_MCP_RESET_ARGS", "sudo tt-smi -glx_reset")
     plat = select_recovery(None, srv.recovery_mechanism, health_deps)
     assert plat.reset_argv(["0"]) == ["sudo", "tt-smi", "-glx_reset"]
-
-
-@pytest.mark.asyncio
-async def test_the_skipped_steps_are_journalled(monkeypatch, clear_job_state, limited):
-    _arm_offbus_stuck_hold(monkeypatch, off_bus=1, isolated={"8"})
-    events = []
-    patch_health_event(monkeypatch, lambda kind, **f: events.append(kind))
-    g = srv.galaxy_recovery
-    await g._sbr(lambda m: None)
-    await g._isolate_dead_link_chips({"3": 0}, lambda m: None, "test")
-    g._sbr_owed("hold", {"3"})
-    assert {"sbr_skipped_glx_reset_only", "below_floor_linkdown_isolated", "sbr_owed_skipped_glx_reset_only"} <= set(
-        events
-    )

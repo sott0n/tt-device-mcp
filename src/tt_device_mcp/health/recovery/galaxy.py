@@ -4604,15 +4604,7 @@ class GalaxyRecovery(Recovery):
         )
         log(
             f"a reset {cause} — {off_bus}/{expected} chip(s) off the PCIe bus [{context}]. Only a power "
-            f"cycle brings them back: "
-            + (
-                f"{privileges.RECOVERY_LIMIT_ENV}=glx_reset allows no power cycle, so power-cycle it manually "
-                f"(BMC/ipmitool)."
-                if privileges.glx_reset_only()
-                else "set TT_DEVICE_MCP_AUTO_POWER_CYCLE=1 to let the broker cycle the chassis, or power-cycle it "
-                "manually (BMC/ipmitool)."
-            )
-            + " Device stays HELD."
+            f"cycle brings them back: " + privileges.power_cycle_hint("cycle the chassis") + " Device stays HELD."
         )
 
     def _note_whole_tray_drop(self, beats: dict, off_bus: int, expected: int, log) -> bool:

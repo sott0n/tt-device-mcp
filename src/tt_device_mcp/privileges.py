@@ -112,6 +112,14 @@ def glx_reset_only() -> bool:
     return os.environ.get(RECOVERY_LIMIT_ENV, "").strip().lower() == RECOVERY_LIMIT_GLX_RESET
 
 
+def power_cycle_hint(what: str) -> str:
+    """What an operator can do about a hold only a power cycle clears: ``what`` names the automatic cycle that the
+    opt-in would enable. Under the glx_reset-only limit no opt-in helps, so only the manual cycle is offered."""
+    if glx_reset_only():
+        return f"{RECOVERY_LIMIT_ENV}={RECOVERY_LIMIT_GLX_RESET} allows no power cycle, so power-cycle it manually (BMC/ipmitool)."
+    return f"set TT_DEVICE_MCP_AUTO_POWER_CYCLE=1 to let the broker {what}, or power-cycle it manually (BMC/ipmitool)."
+
+
 def is_root() -> bool:
     """Whether this process runs with full authority over the host's devices and services."""
     return _state()["root"]

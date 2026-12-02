@@ -4692,7 +4692,9 @@ async def selftest_eth_heartbeat() -> str:
                 + (
                     f" (retried every {ETH_CHECK_REARM_INTERVAL_SEC:.0f}s, idle or at a full health check)"
                     if eth_rearm_no_reader
-                    else " (retried at the next full health check or reset)" if eth_rearm_retryable else ""
+                    else " (retried at the next full health check or reset)"
+                    if eth_rearm_retryable
+                    else ""
                 )
                 + ", so a frozen core is left to the traffic pass, which can knock it off the PCIe bus "
                 "instead of naming it."
@@ -7482,7 +7484,7 @@ def _auto_power_cycle_enabled() -> bool:
     rung as on there would make the ladder look terminating when its last step cannot run — the
     router would keep choosing a rung that always raises. Reading the binary here instead collapses
     to the already-loud BLOCKED path: the cascade emits its power-cycle-required event and holds."""
-    if privileges.glx_reset_only() or os.environ.get("TT_DEVICE_MCP_AUTO_POWER_CYCLE", "1").strip() == "0":
+    if os.environ.get("TT_DEVICE_MCP_AUTO_POWER_CYCLE", "1").strip() == "0":
         return False
     return privileges.can_power_cycle()
 
@@ -7524,12 +7526,7 @@ def _emit_all_off_bus_power_cycle_required(log, off_bus: int, expected: int, *, 
     log(
         f"ALL {expected} chips are off the PCIe bus [{context}] — a whole-bus wedge only a power "
         f"cycle clears. No opted-in rung can recover this: "
-        + (
-            f"{_recovery_limited()} allows no power cycle, so power-cycle it manually (BMC/ipmitool)."
-            if _recovery_limited()
-            else "set TT_DEVICE_MCP_AUTO_POWER_CYCLE=1 to let the broker cold-cycle the chassis, "
-            "or power-cycle it manually (BMC/ipmitool)."
-        )
+        + privileges.power_cycle_hint("cold-cycle the chassis")
         + " Device stays HELD."
     )
 
@@ -9864,7 +9861,9 @@ def _note_tenant_gate_verdict(reason: str) -> None:
         cont = (
             {"continues_episode": device_hold_episode_since, "prior_reason": str(carry.get("reason") or "")}
             if carry
-            else {"carry_deferred": str(deferred.get("since") or "")} if isinstance(deferred, dict) else {}
+            else {"carry_deferred": str(deferred.get("since") or "")}
+            if isinstance(deferred, dict)
+            else {}
         )
         if carried is not None:
             health_event("device_held", reason=reason, carried_from=carried.get("iso") or carried.get("ts"), **cont)

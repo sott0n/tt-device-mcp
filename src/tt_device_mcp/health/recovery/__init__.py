@@ -189,13 +189,17 @@ class Evidence:
     arc_not_ready: int = 0
 
 
-def _reset_args_override() -> list[str]:
+def _reset_args_override(journal_skip_once: Callable[[str, str], None]) -> list[str]:
     """The ``TT_DEVICE_MCP_RESET_ARGS`` argv, or [] when unset. Under the glx_reset-only limit (spec 04 I118) an
     override that is not itself a ``tt-smi -glx_reset`` command is ignored, journalled once: it could be a per-chip
     ``tt-smi -r``, and the limit allows nothing but the mesh reset."""
     override = os.environ.get("TT_DEVICE_MCP_RESET_ARGS", "").strip().split()
     if override and privileges.glx_reset_only() and not ipmi_guard.is_mesh_reset(override):
-        health_event("reset_args_ignored", reason="glx_reset_only", argv=override)
+        journal_skip_once(
+            "reset_args_glx_reset_only",
+            f"TT_DEVICE_MCP_RESET_ARGS={' '.join(override)!r} ignored: TT_DEVICE_MCP_RECOVERY_LIMIT=glx_reset allows "
+            "only `tt-smi -glx_reset`",
+        )
         return []
     return override
 
@@ -483,7 +487,7 @@ class Recovery(ABC):
     def reset_argv(self, indices: list) -> list:
         """The ``tt-smi`` reset command for this platform. ``TT_DEVICE_MCP_RESET_ARGS`` (a full
         argv override) always wins, ahead of the platform's own command."""
-        override = _reset_args_override()
+        override = _reset_args_override(self.deps.journal_skip_once)
         if override:
             return override
         return self._platform_reset_argv(indices)
@@ -1352,7 +1356,7 @@ def reset_mode_known(deps: RecoveryDeps, mechanism: "Optional[RecoveryMechanism]
     said this host is a Galaxy whose `-r` cannot recover it, the mode is no longer unknown and
     the loud unknown-mode warning would be repeating a question that has been answered."""
     return bool(
-        _reset_args_override()
+        _reset_args_override(deps.journal_skip_once)
         or _declared_reset_mode(deps.journal_skip_once)
         or (mechanism is not None and mechanism.cpld_forces_galaxy)
         or _is_galaxy(deps.board_types_provider(), deps.glx_board_types_provider()) is not None
