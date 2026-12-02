@@ -138,29 +138,12 @@ fi
 AUTO_POWER_CYCLE="${TTDEV_AUTO_POWER_CYCLE:-}"
 [ -z "$AUTO_POWER_CYCLE" ] && [ -r "$UNIT" ] && AUTO_POWER_CYCLE="$(sed -n 's/^Environment=TT_DEVICE_MCP_AUTO_POWER_CYCLE=//p' "$UNIT" 2>/dev/null | head -1)"
 # Opt-in limit on the broker's automatic recovery. server.py reads TT_DEVICE_MCP_RECOVERY_LIMIT; the one
-# value it knows is "glx_reset": automatic recovery then runs only `tt-smi -glx_reset` (no per-chip
-# reset, no bridge/secondary-bus reset, no host power cycle), and every reset it still does passes the
-# full health check before a hold lifts (spec 04 I118). Unset renders no line and recovery is
-# unchanged; "off" or "none" in /etc/default turns a limit off for good (an empty key falls back to the
-# unit, like the other knobs). Any other value is never rendered, and never loosens a limit in force: the
-# broker would ignore it, so a typo keeps the unit's current setting. The unit-read fallback keeps the
-# opt-in across updates.
-RECOVERY_LIMIT="$(printf '%s' "${TTDEV_RECOVERY_LIMIT:-}" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
-unit_recovery_limit() {
-    if [ -r "$UNIT" ]; then
-        sed -n 's/^Environment=TT_DEVICE_MCP_RECOVERY_LIMIT=//p' "$UNIT" 2>/dev/null | head -1 | tr 'A-Z' 'a-z' | tr -d '[:space:]'
-    fi
-    return 0
-}
-case "$RECOVERY_LIMIT" in
-    "") RECOVERY_LIMIT="$(unit_recovery_limit)" ;;
-    off | none) RECOVERY_LIMIT="" ;;
-esac
-if [ -n "$RECOVERY_LIMIT" ] && [ "$RECOVERY_LIMIT" != "glx_reset" ]; then
-    RECOVERY_LIMIT="$(unit_recovery_limit)"
-    echo "apply-host-config: ignoring unknown TTDEV_RECOVERY_LIMIT (only 'glx_reset', 'off' or 'none' are known); keeping '${RECOVERY_LIMIT:-<none>}'" >&2
-    [ "$RECOVERY_LIMIT" = "glx_reset" ] || RECOVERY_LIMIT=""
-fi
+# value it knows is "glx_reset": automatic recovery then runs only `tt-smi -glx_reset`, and every reset it
+# still does passes the full health check before a hold lifts (spec 04 I118). Unset renders no line and
+# recovery is unchanged; any other value (for example "off") is ignored by the broker. The unit-read
+# fallback keeps the opt-in across updates.
+RECOVERY_LIMIT="${TTDEV_RECOVERY_LIMIT:-}"
+[ -z "$RECOVERY_LIMIT" ] && [ -r "$UNIT" ] && RECOVERY_LIMIT="$(sed -n 's/^Environment=TT_DEVICE_MCP_RECOVERY_LIMIT=//p' "$UNIT" 2>/dev/null | head -1)"
 # The pre-job dispatch probe opt-in. server.py reads TT_DEVICE_MCP_PREJOB_DISPATCH ("1" arms it),
 # default OFF: the gate proves the mesh runs a kernel before admitting a tenant, but a probe slower
 # than its timeout on a given host reads as a false wedge — and that class of false verdict has cost

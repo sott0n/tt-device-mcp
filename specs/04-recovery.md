@@ -3203,7 +3203,7 @@ each rung fires only when the gentler one failed or cannot apply.
   and nothing releases but a passing full check with fabric (I32).
 
 - **I118 — The glx_reset-only limit.** `TT_DEVICE_MCP_RECOVERY_LIMIT=glx_reset` (per host, rendered from
-  `TTDEV_RECOVERY_LIMIT`; any other value is ignored and not rendered) limits the galaxy broker's automatic
+  `TTDEV_RECOVERY_LIMIT`; any other value, such as `off`, is ignored) limits the galaxy broker's automatic
   recovery to `tt-smi -glx_reset`. Off, nothing changes. On, the platform is the galaxy one whatever
   `RESET_MODE` declares, so the per-chip `tt-smi -r` of the per-target platform never runs; no per-chip
   bridge or Secondary Bus Reset runs (the routed rung, the gone-chip queue, the owed and last-chance
