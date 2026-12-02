@@ -1203,13 +1203,13 @@ class HealthMonitor:
                 {"ts": time.time() - (time.monotonic() - _t0), "pid": os.getpid(), "boot_id": _read_boot_id()},
                 "shutdown" if isinstance(e, CheckInterruptedByShutdown) else "cancelled",
             )
-            await self._fabric_check_aer_record(self._aer_before_check, None, interrupted=True)
+            await self._fabric_check_aer_record(self._aer_before_check, interrupted=True)
             raise
         finally:
             _fabric_inflight_end()
         # Spec 03 I118: the per-chip AER delta record for this check, after the verdict
         # events that verdict owns — a topology-mismatch record stays first in the journal.
-        await self._fabric_check_aer_record(self._aer_before_check, None)
+        await self._fabric_check_aer_record(self._aer_before_check)
         metrics.probe_observed("fabric", _verdict_label(ok), time.monotonic() - _t0)
         self._note_fabric_verdict(ok, detail)
         return ok, detail
@@ -1249,7 +1249,7 @@ class HealthMonitor:
             return {}
 
     async def _fabric_check_aer_record(
-        self, before: Optional[dict], phase: Optional[str], *, interrupted: bool = False
+        self, before: Optional[dict], *, interrupted: bool = False
     ) -> None:
         """Spec 03 I118: one ``fabric_check_aer`` event per fabric check, whatever its outcome —
         the per-chip AER delta across the run (endpoint AER included) and each chip's
@@ -1263,7 +1263,7 @@ class HealthMonitor:
             rows = pcie_aer.delta(before, after) if before is not None else []
             health_event(
                 "fabric_check_aer",
-                phase=phase if phase is not None else (self.check_phase or "unknown"),
+                phase=self.check_phase or "unknown",
                 interrupted=interrupted,
                 chips=rows,
                 temps_start=self._temps_start,
