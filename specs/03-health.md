@@ -2133,11 +2133,11 @@ cooldown (spec 04 I65) holds longer.
   The latch never outlives its check: it clears when the check stops or the burst's window empties.
   Every fabric check logs one `fabric_check_aer` health event — per-chip AER deltas (endpoint and
   root port, `pcie_aer.delta`), the check phase (an interrupted check records against its own
-  baseline, phase `interrupted`), and each chip's `asic_temp_c` at the check's start and at its end
+  baseline, with `interrupted=true`), and each chip's `asic_temp_c` at the check's start and at its end
   or abort — pass, fail or abort alike. The temperatures are one hwmon file read per chip off the
-  loop, no chip snapshot, and a read-blocked chip is skipped. The pause adds at most
-  ~`AER_RAMP_PAUSE_QUIET_SEC` in the normal case (one pause, path settles); the whole check never
-  exceeds its own timeout budget.
+  loop, no chip snapshot, and a read-blocked chip is skipped. The pause adds about 5 s in the normal
+  case (one pause, path settles: the rise leaves the `AER_STOP_WINDOW_SEC` watch window, then
+  `AER_RAMP_PAUSE_QUIET_SEC` without one); the whole check never exceeds its own timeout budget.
 
 ## Interfaces
 

@@ -86,7 +86,8 @@ AER_CHECK_ROOT_STOP_COUNT = 1
 AER_RAMP_PAUSE_COUNT = 2
 # The ramp pause budget: how long the traffic ramp may stay SIGSTOPped waiting for the endpoint to go
 # quiet. A pause past it aborts the check as a FAIL (the hold stays), so the added check time stays
-# bounded and small — the normal case (one pause, endpoint settles) costs about AER_RAMP_PAUSE_QUIET_SEC.
+# bounded and small — the normal case (one pause, endpoint settles) costs about 5 s: the rise stays in the
+# AER_STOP_WINDOW_SEC watch window, then AER_RAMP_PAUSE_QUIET_SEC without one resumes the ramp.
 AER_RAMP_PAUSE_QUIET_SEC = 2.5
 AER_RAMP_PAUSE_MAX_SEC = 10.0
 # Spec 03 I95, 04 I112: how long the containment waits for the trigger-and-stop record's fsync before the PCI remove.

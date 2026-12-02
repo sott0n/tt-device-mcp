@@ -405,9 +405,7 @@ class HealthMonitor:
         # The phase label ("startup", "pre-job", "post-job", ...) of the pass now running, so a
         # check started inside it can label its per-check records (spec 03 I118).
         self.check_phase: Optional[str] = None
-        # Spec 03 I118: the current check's AER snapshot and start temps. Set by the body once
-        # its run actually starts; the pre-initialised defaults keep the record well-defined on
-        # every exit path, including one that ends before the body sets them.
+        # Spec 03 I118: the current check's AER snapshot and start temps, set once its run starts.
         self._aer_before_check: Optional[dict] = None
         self._temps_start: Optional[dict] = None
 
@@ -1205,7 +1203,7 @@ class HealthMonitor:
                 {"ts": time.time() - (time.monotonic() - _t0), "pid": os.getpid(), "boot_id": _read_boot_id()},
                 "shutdown" if isinstance(e, CheckInterruptedByShutdown) else "cancelled",
             )
-            await self._fabric_check_aer_record(self._aer_before_check, "interrupted")
+            await self._fabric_check_aer_record(self._aer_before_check, None, interrupted=True)
             raise
         finally:
             _fabric_inflight_end()
@@ -1250,7 +1248,9 @@ class HealthMonitor:
         except Exception:  # noqa: BLE001 - telemetry must never fail the check
             return {}
 
-    async def _fabric_check_aer_record(self, before: Optional[dict], phase: Optional[str]) -> None:
+    async def _fabric_check_aer_record(
+        self, before: Optional[dict], phase: Optional[str], *, interrupted: bool = False
+    ) -> None:
         """Spec 03 I118: one ``fabric_check_aer`` event per fabric check, whatever its outcome —
         the per-chip AER delta across the run (endpoint AER included) and each chip's
         ``asic_temp_c`` at the start and the end (or abort) of the check. Read-only sysfs telemetry."""
@@ -1264,6 +1264,7 @@ class HealthMonitor:
             health_event(
                 "fabric_check_aer",
                 phase=phase if phase is not None else (self.check_phase or "unknown"),
+                interrupted=interrupted,
                 chips=rows,
                 temps_start=self._temps_start,
                 temps_end=temps_end,

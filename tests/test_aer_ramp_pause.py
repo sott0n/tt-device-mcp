@@ -237,7 +237,7 @@ def check_env(monkeypatch, health_deps):
 
         return check
 
-    return m, latch, build, monkeypatch, clock, signals
+    return m, build, monkeypatch, signals
 
 
 def _wire(monkeypatch, m, check, ramp_events):
@@ -279,7 +279,7 @@ def _ramp_events_wire(monkeypatch, m, check, ramp_events):
 @pytest.mark.asyncio
 async def test_a_pause_resumes_after_quiet(check_env):
     """First hit SIGSTOPs the child, quiet resumes it, the run passes normally."""
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", 1.0), ("quiet", 4.0)])
     _wire(monkeypatch, m, check, ramp_events)
@@ -307,7 +307,7 @@ def _assert_aborted(ok, detail, signals, events, m):
 
 @pytest.mark.asyncio
 async def test_a_new_burst_while_paused_aborts_the_check(check_env):
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", 1.0), ("quiet", 0.5), ("hit", 1.0)])
     _wire(monkeypatch, m, check, ramp_events)
@@ -317,7 +317,7 @@ async def test_a_new_burst_while_paused_aborts_the_check(check_env):
 
 @pytest.mark.asyncio
 async def test_a_pause_past_the_budget_aborts(check_env):
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", AER_RAMP_PAUSE_MAX_SEC + 3)])
     _wire(monkeypatch, m, check, ramp_events)
@@ -330,7 +330,7 @@ async def test_a_pause_past_the_budget_aborts(check_env):
 async def test_quiet_is_timed_from_the_last_rise_not_the_pause_start(check_env, quiet_sec, resumes):
     """A rise that kept showing for 3 s resumes only once the endpoint has been quiet for the quiet span
     after that last rise, not after the pause began."""
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", 3.0), ("quiet", quiet_sec)])
     _wire(monkeypatch, m, check, ramp_events)
@@ -343,7 +343,7 @@ async def test_an_abort_never_lifts_a_hold(check_env, tmp_path, clear_job_state)
     """A device held after a failed check stays held when the real gate's next full check is aborted
     by the ramp: the hold and its episode stand, nothing is released, the group is killed and the
     journalled cause is the ramp abort."""
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     _isolate(monkeypatch, tmp_path)
     _watchdog(monkeypatch)
     _open_hold(monkeypatch, "missing port (topology mismatch)", 200)
@@ -362,7 +362,6 @@ async def test_an_abort_never_lifts_a_hold(check_env, tmp_path, clear_job_state)
 
     patch_recovery(monkeypatch, "_verify_device", verify)
     _wire(monkeypatch, m, check, ramp_events)
-    patch_health_event(monkeypatch, lambda kind, *a, **f: ramp_events.append((kind, f)))
     await srv._device_health_gate(None, phase="post-job", run_fabric=True, force_fabric=True)
 
     assert verdicts == [False], "the gate's check was the aborted one"
@@ -377,7 +376,7 @@ async def test_an_abort_never_lifts_a_hold(check_env, tmp_path, clear_job_state)
 @pytest.mark.asyncio
 async def test_a_dead_traffic_child_latches_no_pause(check_env):
     """A first hit on an already-finished child sends no SIGSTOP and latches no pause state."""
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("hit", 1.0), ("quiet", 1.0)], proc_returncode=0)
     _wire(monkeypatch, m, check, ramp_events)
@@ -391,7 +390,7 @@ async def test_a_dead_traffic_child_latches_no_pause(check_env):
 async def test_the_aer_record_marks_the_checks_own_window(check_env):
     """Two checks back to back: each record carries that run's snapshot, not the previous
     run's — the stale-baseline defect this test pins (I118)."""
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("quiet", 0.5)])
     calls = _ramp_events_wire(monkeypatch, m, check, ramp_events)
@@ -411,7 +410,7 @@ async def test_the_aer_record_marks_the_checks_own_window(check_env):
 @pytest.mark.asyncio
 async def test_a_record_with_no_baseline_says_so(check_env):
     """A check that exits before its run starts still records, flagged no-baseline."""
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     abort_calls, ramp_events = [], []
     check = build(abort_calls, [("quiet", 0.5)])
     _ramp_events_wire(monkeypatch, m, check, ramp_events)
@@ -426,7 +425,7 @@ async def test_a_record_with_no_baseline_says_so(check_env):
 @pytest.mark.asyncio
 async def test_an_interrupted_check_records_against_its_own_baseline(check_env):
     """A check cancelled mid-run still writes its AER record, with its run's baseline."""
-    m, latch, build, monkeypatch, clock, signals = check_env
+    m, build, monkeypatch, signals = check_env
     ramp_events = []
 
     async def cancelled(argv, env, *, timeout_sec, track, terminate, cwd, abort):
@@ -434,10 +433,11 @@ async def test_an_interrupted_check_records_against_its_own_baseline(check_env):
 
     _ramp_events_wire(monkeypatch, m, cancelled, ramp_events)
     monkeypatch.setattr(mon, "_journal_fabric_interrupted", lambda *a, **k: None)
+    m.check_phase = "post-job"
     with pytest.raises(asyncio.CancelledError):
         await m._verify_fabric_health_timed(60)
     recs = [f for k, f in ramp_events if k == "fabric_check_aer"]
-    assert len(recs) == 1 and recs[0]["phase"] == "interrupted", recs
+    assert len(recs) == 1 and recs[0]["interrupted"] is True and recs[0]["phase"] == "post-job", recs
     assert recs[0]["no_baseline"] is False and recs[0]["chips"], "recorded against its own baseline"
 
 
