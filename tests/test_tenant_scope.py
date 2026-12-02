@@ -16,6 +16,7 @@ import pytest
 
 import tt_device_mcp.server as srv
 from tt_device_mcp import device_holders as dh
+from tt_device_mcp import pre_reset_scan as prs
 from tt_device_mcp.device_holders import DeviceHolder, HolderScan
 
 SERVICE_UID = 996  # a system account: below MIN_TENANT_UID
@@ -472,3 +473,62 @@ async def test_the_post_job_gate_releases_beside_a_contained_telemetry_server(mo
     with pytest.raises(RuntimeError, match="device read reached"):
         await srv._device_health_gate(None, phase="post-job", run_fabric=True)
     assert read and srv.fsm.state is srv.ServerState.HEALTHY
+
+
+# ------------------------------------------- infrastructure holders are never signalled by a reset or kill path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("foreign_yield", [False, True])
+@pytest.mark.parametrize("cgroup", [POD_CGROUP, None])
+async def test_pre_reset_scan_never_kills_a_telemetry_server_and_raises_no_hold(
+    monkeypatch, scope_proc, driver_scan, cgroup, foreign_yield
+):
+    """The hold-deadline escalation's scan (foreign_yield) killed a root telemetry server that sat in a container; it is
+    now neither a tenant nor a reader, in a container or not: nothing is signalled, no tenant blocks, the outcome is clear.
+    """
+    from tests.test_pre_reset_holder_scan import _Box
+
+    if cgroup:
+        _stage_cgroup(scope_proc, 4242, cgroup)
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    scan = driver_scan(4242)
+    assert scan.holders[0].infra
+    box = _Box(monkeypatch, scan.holders)
+    monkeypatch.setattr(prs, "is_tenant", dh.is_tenant)
+    result = await box.run(tenants_block=True, foreign_yield=foreign_yield)
+    assert box.sent == {} and result.killed == [] and result.tenants == []
+    assert result.outcome == "clear" and result.refusal() == ""
+
+
+@pytest.mark.asyncio
+async def test_pre_reset_scan_still_kills_another_contained_root_reader_that_yields(
+    monkeypatch, scope_proc, driver_scan
+):
+    """Control: with the same escalation scan a contained root process that is no infrastructure holder is a reader."""
+    from tests.test_pre_reset_holder_scan import _Box
+
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "sleep")
+    scan = driver_scan(4242)
+    box = _Box(monkeypatch, scan.holders, release_after=("TERM",))
+    monkeypatch.setattr(prs, "is_tenant", dh.is_tenant)
+    result = await box.run(tenants_block=True, foreign_yield=True)
+    assert box.sent == {4242: ["TERM"]} and result.outcome == "killed"
+
+
+@pytest.mark.asyncio
+async def test_the_dead_chip_kill_and_stop_skip_a_telemetry_server(monkeypatch, scope_proc, driver_scan):
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    _stage_exe(scope_proc, 4343, "stray_tool")
+    scan = driver_scan(4242, 4343)
+    monkeypatch.setattr(srv, "enumerate_device_holders", lambda: scan)
+    monkeypatch.setattr(srv.health_monitor, "fabric_check_proc", None, raising=False)
+    monkeypatch.setattr(srv, "current_process", None, raising=False)
+    sent = []
+    monkeypatch.setattr(srv.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(srv, "_note_reader_killed", lambda *a, **k: None, raising=False)
+    stopped = srv._stop_device_users("chip 3 left the bus")
+    killed, _ = srv._signal_device_holders("chip 3 left the bus")
+    assert [s["pid"] for s in stopped] == [4343] and [k["pid"] for k in killed] == [4343]
+    assert {pid for pid, _ in sent} == {4343}

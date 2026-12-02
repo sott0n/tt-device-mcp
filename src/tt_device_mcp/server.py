@@ -4692,7 +4692,9 @@ async def selftest_eth_heartbeat() -> str:
                 + (
                     f" (retried every {ETH_CHECK_REARM_INTERVAL_SEC:.0f}s, idle or at a full health check)"
                     if eth_rearm_no_reader
-                    else " (retried at the next full health check or reset)" if eth_rearm_retryable else ""
+                    else " (retried at the next full health check or reset)"
+                    if eth_rearm_retryable
+                    else ""
                 )
                 + ", so a frozen core is left to the traffic pass, which can knock it off the PCIe bus "
                 "instead of naming it."
@@ -6589,7 +6591,7 @@ def _stop_device_users(reason: str) -> list:
     except Exception:  # noqa: BLE001 - the groups above are stopped; the kill rescans
         holders = []
     for h in holders:
-        if h.pid in (os.getpid(), 0, 1):
+        if h.pid in (os.getpid(), 0, 1) or h.infra:  # an infrastructure holder is never stopped (spec 04 I6)
             continue
         try:
             os.kill(h.pid, signal.SIGSTOP)
@@ -6614,6 +6616,8 @@ def _signal_device_holders(reason: str, stopped: tuple = (), journal: Optional[C
     for h in scan.holders:
         if h.pid == os.getpid():
             continue  # the broker never signals itself (spec 03 I84)
+        if h.infra:
+            continue  # nor an infrastructure holder (spec 04 I6)
         try:
             if not is_tenant(h):
                 # Infrastructure we kill here can sit mid-exit for seconds, named by the driver with
@@ -9848,7 +9852,9 @@ def _note_tenant_gate_verdict(reason: str) -> None:
         cont = (
             {"continues_episode": device_hold_episode_since, "prior_reason": str(carry.get("reason") or "")}
             if carry
-            else {"carry_deferred": str(deferred.get("since") or "")} if isinstance(deferred, dict) else {}
+            else {"carry_deferred": str(deferred.get("since") or "")}
+            if isinstance(deferred, dict)
+            else {}
         )
         if carried is not None:
             health_event("device_held", reason=reason, carried_from=carried.get("iso") or carried.get("ts"), **cont)
