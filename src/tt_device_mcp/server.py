@@ -5225,7 +5225,7 @@ def _post_kill_job_left(job: dict) -> dict:
 
 
 def _post_kill_blocking_holders(scan) -> list:
-    """Spec 03 I89: the device holders the post-kill reset waits on, each with its verdict; never the broker's own. A
+    """Spec 03 I89: the device holders the post-kill reset waits on, each with its verdict; never the broker's own nor an infrastructure holder's. A
     pid the driver names that the scan could not attribute (root reads an exited process's fd table as empty) and a
     holder that is a zombie are ruled on by the pre-reset scan's rules (spec 04 I92, ``classify_gap_pids``): an exited
     zombie whose file is open nowhere else, by a complete walk, holds nothing; a zombie with a live holding thread or
@@ -5234,7 +5234,7 @@ def _post_kill_blocking_holders(scan) -> list:
     def _ours(pid: int) -> bool:
         return pid == os.getpid() or is_broker_internal(pid) or in_broker_scope(pid, (RESET_SCOPE_PREFIX,))
 
-    held = [h.pid for h in scan.holders if not _ours(h.pid)]
+    held = [h.pid for h in scan.holders if not h.infra and not _ours(h.pid)]
     zombie_held = [pid for pid in held if holder_state(pid) in ("Z", "X")]
     gaps = {pid: why for why, pid in pid_gap_rows(scan) if not _ours(pid)}
     v = classify_gap_pids([*gaps, *zombie_held], [h.pid for h in scan.holders], zombie_of=zombie_info)
@@ -6558,7 +6558,7 @@ def _kill_stopped_check_readers(stopped: list) -> list:
 def _stop_device_users(reason: str) -> list:
     """Spec 03 I96: SIGSTOP every user of the device the dead-chip watch is about to cut off, before its PCI remove: the
     running job's process groups (its leader's and every group its scope holds), then every other process the holder
-    scan finds with the device open (a telemetry server outside the broker, a stray tool). A stop issues no further read
+    scan finds with the device open (a stray tool; never an infrastructure holder such as a telemetry server). A stop issues no further read
     and closes no fd, so the driver never reaches the still-attached chip (I84), and a stopped reader never runs again:
     the SIGKILL after the remove ends it without resuming it, and a remove that fails leaves it stopped for the power
     cycle. That matters on a driver that leaves user BAR mappings in place on remove. From the watch thread: no event

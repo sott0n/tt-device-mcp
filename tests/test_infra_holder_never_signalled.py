@@ -41,6 +41,7 @@ def telemetry_pod(tmp_path, monkeypatch):
 
 def test_a_root_telemetry_server_in_a_pod_is_no_tenant_and_blocks_no_reset(telemetry_pod):
     (holder,) = telemetry_pod.holders
+    assert dh.in_container(TELEMETRY_PID) is True and holder.contained is False
     assert dh.is_tenant(holder) is False
     assert telemetry_pod.foreign_holders(None) == []
     assert dh.evaluate_reset_gate(None, telemetry_pod).allowed is True
