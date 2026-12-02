@@ -6601,8 +6601,8 @@ def _stop_device_users(reason: str) -> list:
 
 
 def _signal_device_holders(reason: str, stopped: tuple = (), journal: Optional[Callable[..., None]] = None) -> tuple:
-    """SIGKILL every process holding the device, the broker's own readers, the job and ``stopped``
-    (:func:`_stop_device_users`'s groups and pids, spec 03 I96). Blocking (/proc reads), no event loop: the watch thread
+    """SIGKILL every process holding the device except infrastructure holders, the broker's own readers, the job
+    and ``stopped`` (:func:`_stop_device_users`'s groups and pids, spec 03 I96). Blocking (/proc reads), no event loop: the watch thread
     calls it directly, :func:`_kill_device_holders` from a worker thread. ``journal`` replaces the synchronous append of
     a killed check's owed pass (the watch passes the detached writer). Returns ``(killed, survivors)``. Never raises."""
     killed = []
@@ -6724,7 +6724,8 @@ def _record_holders_killed(reason: str, killed: list, survivors: list) -> None:
 
 
 async def _kill_device_holders(reason: str) -> list:
-    """SIGKILL every process holding the device, because their mappings outlive the endpoint.
+    """SIGKILL every process holding the device, infrastructure holders excepted, because their mappings outlive
+    the endpoint.
 
     This is the one place the broker kills a foreign user's process without asking, and the reason is that the
     alternative is worse for that same user: a chip has left the bus, and anything still touching it — through a mapping
@@ -6810,8 +6811,8 @@ def _note_dead_kill_refused(reason: str, chips: list) -> list:
         scan = None
     for h in scan.holders if scan is not None else []:
         start = _read_proc_starttime(h.pid)
-        if h.pid == os.getpid() or start is None:
-            continue  # the broker itself, or already gone
+        if h.pid == os.getpid() or h.infra or start is None:
+            continue  # the broker itself, an infrastructure holder (never signalled), or already gone
         _kill_refused_pids[h.pid] = start
         pids.append(h.pid)
     proc = current_process

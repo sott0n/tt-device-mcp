@@ -94,3 +94,13 @@ def test_the_in_flight_reader_cut_skips_a_root_telemetry_server_in_a_pod(telemet
 
     (holder,) = telemetry_pod.holders
     assert server._inflight_reader(holder) is False
+
+
+def test_the_dead_chip_refusal_record_skips_a_root_telemetry_server_in_a_pod(telemetry_pod, monkeypatch):
+    from tt_device_mcp import server
+
+    monkeypatch.setattr(server, "enumerate_device_holders", lambda: telemetry_pod)
+    monkeypatch.setattr(server, "_read_proc_starttime", lambda pid: "fixed")
+    monkeypatch.setattr(server, "current_process", None)
+    assert server._note_dead_kill_refused("chip dead", [0]) == []
+    assert server._kill_refused_pids == {}
