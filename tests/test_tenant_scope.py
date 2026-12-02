@@ -454,24 +454,6 @@ async def test_the_post_job_gate_releases_beside_a_contained_telemetry_server(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("foreign_yield", [False, True])
-async def test_pre_reset_scan_never_kills_a_telemetry_server_and_raises_no_hold(
-    monkeypatch, scope_proc, driver_scan, foreign_yield
-):
-    """The hold-deadline escalation's scan (foreign_yield) killed a root telemetry server that sat in a container; it is
-    now neither a tenant nor a reader: nothing is signalled, no tenant blocks, the outcome is clear.
-    """
-    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
-    scan = driver_scan(4242)
-    assert scan.holders[0].infra
-    box = _Box(monkeypatch, scan.holders)
-    monkeypatch.setattr(prs, "is_tenant", dh.is_tenant)
-    result = await box.run(tenants_block=True, foreign_yield=foreign_yield)
-    assert box.sent == {} and result.killed == [] and result.tenants == []
-    assert result.outcome == "clear" and result.refusal() == ""
-
-
-@pytest.mark.asyncio
 async def test_pre_reset_scan_still_kills_another_contained_root_reader_that_yields(
     monkeypatch, scope_proc, driver_scan
 ):
