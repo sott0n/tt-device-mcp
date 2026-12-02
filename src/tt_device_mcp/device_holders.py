@@ -53,6 +53,14 @@ SCOPE_PROC_DIR = "/proc"
 # Comma-separated uids or user names that count as tenants even below MIN_TENANT_UID: a service
 # account that runs device work outside the broker too.
 TENANT_UIDS_ENV = "TT_DEVICE_MCP_TENANT_UIDS"
+# Executables that are infrastructure even inside a container cgroup: a telemetry server run as a cluster DaemonSet holds
+# the device for as long as the node is up, in a container scope the broker did not start. Running in a container no
+# longer makes it a tenant, so under a uid below MIN_TENANT_UID it holds no gate, reset or job and is never signalled.
+# Names in INFRA_HOLDERS_ENV add to these; none removes one.
+INFRA_HOLDER_EXES = frozenset({"tt_telemetry_server"})
+INFRA_HOLDERS_ENV = "TT_DEVICE_MCP_INFRA_HOLDERS"
+# /proc/<pid>/comm is cut to 15 characters, so the fallback compares names cut the same way.
+_COMM_LEN = 15
 
 
 @dataclass(frozen=True)
@@ -66,6 +74,8 @@ class DeviceHolder:
     scoped: bool = field(default=False, compare=False)
     # Sits in a container's cgroup (CONTAINER_SCOPE_PREFIXES); read like ``scoped``.
     contained: bool = field(default=False, compare=False)
+    # An infrastructure holder (``make_holder``): never signalled by any kill, stop or reclaim path.
+    infra: bool = field(default=False, compare=False)
 
     @property
     def username(self) -> str:
@@ -85,6 +95,33 @@ def in_container(pid: int) -> bool:
         p in CONTAINER_CGROUP_PARENTS or (p.endswith(".scope") and p.startswith(CONTAINER_SCOPE_PREFIXES))
         for p in _cgroup_parts(pid)
     )
+
+
+def is_infra_holder(pid: int) -> bool:
+    """True when ``pid`` runs one of INFRA_HOLDER_EXES or a name in INFRA_HOLDERS_ENV: the basename of its exe link, or,
+    only when that is unreadable (another uid's process without privilege), its comm, which the kernel cuts to 15
+    characters. The name alone decides nothing: ``make_holder`` also reads the uid and the scope."""
+    names = set(INFRA_HOLDER_EXES)
+    names.update(n for n in (part.strip() for part in os.environ.get(INFRA_HOLDERS_ENV, "").split(",")) if n)
+    try:
+        return os.path.basename(os.readlink(f"{SCOPE_PROC_DIR}/{pid}/exe")).removesuffix(" (deleted)") in names
+    except OSError:
+        pass
+    try:
+        with open(f"{SCOPE_PROC_DIR}/{pid}/comm") as f:
+            comm = f.read().strip()
+    except OSError:
+        return False
+    return comm in {n[:_COMM_LEN] for n in names}
+
+
+def make_holder(pid: int, uid: int) -> DeviceHolder:
+    """The scan's holder for ``pid``. It is infrastructure (``infra``) when it runs an infrastructure executable
+    (``is_infra_holder``) under a uid below MIN_TENANT_UID that TENANT_UIDS_ENV does not name, outside a broker job or exec
+    scope: it is then no tenant, container or not, and no kill or stop path signals it."""
+    scoped = in_broker_scope(pid)
+    infra = not scoped and uid < MIN_TENANT_UID and uid not in configured_tenant_uids() and is_infra_holder(pid)
+    return DeviceHolder(pid=pid, uid=uid, scoped=scoped, contained=not infra and in_container(pid), infra=infra)
 
 
 def _cgroup_parts(pid: int) -> list[str]:
@@ -313,7 +350,7 @@ def _scan_from_driver_pids(pids: "set[int]", complete: bool) -> HolderScan:
                 pid,
             )
             continue
-        scan.holders.append(DeviceHolder(pid=pid, uid=uid, scoped=in_broker_scope(pid), contained=in_container(pid)))
+        scan.holders.append(make_holder(pid, uid))
     return scan
 
 
@@ -394,9 +431,7 @@ def _scan_by_walking_proc() -> HolderScan:
             if uid is None:
                 scan.mark_incomplete(f"holder pid {pid} exited before its owner was read", pid)
                 continue
-            scan.holders.append(
-                DeviceHolder(pid=pid, uid=uid, scoped=in_broker_scope(pid), contained=in_container(pid))
-            )
+            scan.holders.append(make_holder(pid, uid))
 
     if blocked:
         scan.mark_incomplete(f"{blocked} processes' fd tables unreadable")
@@ -822,7 +857,11 @@ def reclaim_foreign_holders(
     # here, at call time, is what lets tests/conftest.py sandbox the default the same way it
     # already sandboxes `rescan`'s default (`enumerate_device_holders`) and `TT_DEV_DIR`.
     read_starttime = read_starttime or _read_proc_starttime
-    wanted = select or is_tenant
+    chosen = select or is_tenant
+
+    def wanted(h) -> bool:
+        return chosen(h) and not h.infra  # infrastructure is never signalled, whoever selects
+
     own_pid = getpid()
     try:
         own_pgid = getpgid(own_pid)
