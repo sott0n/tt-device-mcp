@@ -44,7 +44,9 @@ def gone_chip_bridge_reset_enabled() -> bool:
     it off the parent walk is the only path, so a node-less endpoint yields no bridge and no reset
     fires — exactly the prior behavior. It fires a Secondary Bus Reset on a class of drop the
     broker did not reset before, so it stays opt-in until validated on a reserved box.
-    TT_DEVICE_MCP_GONE_CHIP_BRIDGE_RESET=1 opts in."""
+    TT_DEVICE_MCP_GONE_CHIP_BRIDGE_RESET=1 opts in. Never under the glx_reset-only limit (spec 04 I118)."""
+    if privileges.glx_reset_only():
+        return False
     return os.environ.get("TT_DEVICE_MCP_GONE_CHIP_BRIDGE_RESET", "0").strip() == "1"
 
 
@@ -70,7 +72,10 @@ def reset_chip_via_bridge(idx: str, bdf: str) -> Optional[bool]:
     record still holds (spec 04 I69, recorded_bridge). One that left the bus on its own has no node and no record — so,
     WHEN OPTED IN, fall back to finding the bridge by the secondary bus it still points at. With the opt-in off such an
     endpoint yields no bridge and this returns without firing a reset. Rescans the bus afterwards to bring the endpoint
-    back."""
+    back. Under the glx_reset-only limit (spec 04 I118) it fires nothing."""
+    if privileges.glx_reset_only():
+        health_event("bridge_reset_failed", chip=idx, bdf=bdf, reason="glx_reset_only")
+        return None
     bridge = pci.parent_bridge(bdf)
     if not bridge and pci.removed_chip(idx):
         bridge = recorded_bridge(idx)
@@ -113,7 +118,10 @@ def reset_removed_chip(idx: str, bdf: Optional[str] = None) -> Optional[bool]:
 
     ``bdf``, the chip's address from the broker's startup map, lets a chip with no usable record (it came back after an
     earlier reset and left the bus again, so its record was dropped) reach its bridge through the banked link baseline
-    instead (spec 04 I101, saved_topology_bridge)."""
+    instead (spec 04 I101, saved_topology_bridge). Under the glx_reset-only limit (spec 04 I118) it fires nothing."""
+    if privileges.glx_reset_only():
+        health_event("bridge_reset_failed", chip=idx, bdf=bdf, reason="glx_reset_only")
+        return None
     bridge = recorded_bridge(idx)
     rec = pci.removed_chip(idx) or {}
     if not bridge and (rec.get("bdf") or bdf):

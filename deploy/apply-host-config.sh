@@ -137,6 +137,30 @@ fi
 # key is dropped from /etc/default below.
 AUTO_POWER_CYCLE="${TTDEV_AUTO_POWER_CYCLE:-}"
 [ -z "$AUTO_POWER_CYCLE" ] && [ -r "$UNIT" ] && AUTO_POWER_CYCLE="$(sed -n 's/^Environment=TT_DEVICE_MCP_AUTO_POWER_CYCLE=//p' "$UNIT" 2>/dev/null | head -1)"
+# Opt-in limit on the broker's automatic recovery. server.py reads TT_DEVICE_MCP_RECOVERY_LIMIT; the one
+# value it knows is "glx_reset": automatic recovery then runs only `tt-smi -glx_reset` (no per-chip
+# reset, no bridge/secondary-bus reset, no host power cycle), and every reset it still does passes the
+# full health check before a hold lifts (spec 04 I118). Unset renders no line and recovery is
+# unchanged; "off" or "none" in /etc/default turns a limit off for good (an empty key falls back to the
+# unit, like the other knobs). Any other value is never rendered, and never loosens a limit in force: the
+# broker would ignore it, so a typo keeps the unit's current setting. The unit-read fallback keeps the
+# opt-in across updates.
+RECOVERY_LIMIT="$(printf '%s' "${TTDEV_RECOVERY_LIMIT:-}" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
+unit_recovery_limit() {
+    if [ -r "$UNIT" ]; then
+        sed -n 's/^Environment=TT_DEVICE_MCP_RECOVERY_LIMIT=//p' "$UNIT" 2>/dev/null | head -1 | tr 'A-Z' 'a-z' | tr -d '[:space:]'
+    fi
+    return 0
+}
+case "$RECOVERY_LIMIT" in
+    "") RECOVERY_LIMIT="$(unit_recovery_limit)" ;;
+    off | none) RECOVERY_LIMIT="" ;;
+esac
+if [ -n "$RECOVERY_LIMIT" ] && [ "$RECOVERY_LIMIT" != "glx_reset" ]; then
+    RECOVERY_LIMIT="$(unit_recovery_limit)"
+    echo "apply-host-config: ignoring unknown TTDEV_RECOVERY_LIMIT (only 'glx_reset', 'off' or 'none' are known); keeping '${RECOVERY_LIMIT:-<none>}'" >&2
+    [ "$RECOVERY_LIMIT" = "glx_reset" ] || RECOVERY_LIMIT=""
+fi
 # The pre-job dispatch probe opt-in. server.py reads TT_DEVICE_MCP_PREJOB_DISPATCH ("1" arms it),
 # default OFF: the gate proves the mesh runs a kernel before admitting a tenant, but a probe slower
 # than its timeout on a given host reads as a false wedge — and that class of false verdict has cost
@@ -169,6 +193,7 @@ expected_env=""; [ -n "$EXPECTED_CHIPS" ] && expected_env="Environment=TT_DEVICE
 autopc_env=""; [ -n "$AUTO_POWER_CYCLE" ] && autopc_env="Environment=TT_DEVICE_MCP_AUTO_POWER_CYCLE=$AUTO_POWER_CYCLE"
 prejobdispatch_env=""; [ -n "$PREJOB_DISPATCH" ] && prejobdispatch_env="Environment=TT_DEVICE_MCP_PREJOB_DISPATCH=$PREJOB_DISPATCH"
 pollers_env=""; [ -n "$POLLER_SERVICES" ] && pollers_env="Environment=TT_DEVICE_MCP_POLLER_SERVICES=$POLLER_SERVICES"
+recoverylimit_env=""; [ -n "$RECOVERY_LIMIT" ] && recoverylimit_env="Environment=TT_DEVICE_MCP_RECOVERY_LIMIT=$RECOVERY_LIMIT"
 ethpython_env=""; [ -n "$ETH_PYTHON" ] && ethpython_env="Environment=TTDEV_ETH_CHECK_PYTHON=$ETH_PYTHON"
 
 # Backfill keys the running version expects into /etc/default — a host installed
@@ -198,6 +223,7 @@ if [ -z "$RENDER_ONLY" ]; then
     ensure_default TTDEV_EXPECTED_CHIPS "$EXPECTED_CHIPS"
     sed -i '/^TTDEV_AUTO_REBOOT=/d' /etc/default/tt-device-broker 2>/dev/null || true
     ensure_default TTDEV_AUTO_POWER_CYCLE "$AUTO_POWER_CYCLE"
+    ensure_default TTDEV_RECOVERY_LIMIT "$RECOVERY_LIMIT"
     ensure_default TTDEV_PREJOB_DISPATCH "$PREJOB_DISPATCH"
     ensure_default TTDEV_ETH_CHECK_PYTHON "$ETH_PYTHON"
     ensure_default TTDEV_POLLER_SERVICES "$POLLER_SERVICES"
@@ -258,6 +284,7 @@ $floor_env
 $relift_env
 $expected_env
 $autopc_env
+$recoverylimit_env
 $prejobdispatch_env
 $pollers_env
 $ethpython_env
