@@ -5225,11 +5225,12 @@ def _post_kill_job_left(job: dict) -> dict:
 
 
 def _post_kill_blocking_holders(scan) -> list:
-    """Spec 03 I89: the device holders the post-kill reset waits on, each with its verdict; never the broker's own nor an infrastructure holder's. A
-    pid the driver names that the scan could not attribute (root reads an exited process's fd table as empty) and a
-    holder that is a zombie are ruled on by the pre-reset scan's rules (spec 04 I92, ``classify_gap_pids``): an exited
-    zombie whose file is open nowhere else, by a complete walk, holds nothing; a zombie with a live holding thread or
-    unknown threads, a live or unreadable gap pid, and an exited zombie the walk cannot clear all hold."""
+    """Spec 03 I89: the device holders the post-kill reset waits on, each with its verdict; never the broker's own nor
+    an infrastructure holder's. A pid the driver names that the scan could not attribute (root reads an exited
+    process's fd table as empty) and a holder that is a zombie are ruled on by the pre-reset scan's rules (spec 04
+    I92, ``classify_gap_pids``): an exited zombie whose file is open nowhere else, by a complete walk, holds nothing;
+    a zombie with a live holding thread or unknown threads, a live or unreadable gap pid, and an exited zombie the
+    walk cannot clear all hold."""
 
     def _ours(pid: int) -> bool:
         return pid == os.getpid() or is_broker_internal(pid) or in_broker_scope(pid, (RESET_SCOPE_PREFIX,))
@@ -6556,14 +6557,14 @@ def _kill_stopped_check_readers(stopped: list) -> list:
 
 
 def _stop_device_users(reason: str) -> list:
-    """Spec 03 I96: SIGSTOP every user of the device the dead-chip watch is about to cut off, before its PCI remove: the
-    running job's process groups (its leader's and every group its scope holds), then every other process the holder
-    scan finds with the device open (a stray tool; never an infrastructure holder such as a telemetry server). A stop issues no further read
-    and closes no fd, so the driver never reaches the still-attached chip (I84), and a stopped reader never runs again:
-    the SIGKILL after the remove ends it without resuming it, and a remove that fails leaves it stopped for the power
-    cycle. That matters on a driver that leaves user BAR mappings in place on remove. From the watch thread: no event
-    loop, only /proc reads before the signals. Never the broker itself. Returns ``[{"pgid": n} | {"pid": n, "user":
-    u}]``, the stopped. Never raises."""
+    """Spec 03 I96: SIGSTOP every user of the device the dead-chip watch is about to cut off, before its PCI remove:
+    the running job's process groups (its leader's and every group its scope holds), then every other process the
+    holder scan finds with the device open (a stray tool; never an infrastructure holder such as a telemetry server).
+    A stop issues no further read and closes no fd, so the driver never reaches the still-attached chip (I84), and a
+    stopped reader never runs again: the SIGKILL after the remove ends it without resuming it, and a remove that fails
+    leaves it stopped for the power cycle. That matters on a driver that leaves user BAR mappings in place on remove.
+    From the watch thread: no event loop, only /proc reads before the signals. Never the broker itself. Returns
+    ``[{"pgid": n} | {"pid": n, "user": u}]``, the stopped. Never raises."""
     own = os.getpgrp()
     groups = set()
     proc, job_id = current_process, current_job_id
@@ -6601,10 +6602,11 @@ def _stop_device_users(reason: str) -> list:
 
 
 def _signal_device_holders(reason: str, stopped: tuple = (), journal: Optional[Callable[..., None]] = None) -> tuple:
-    """SIGKILL every process holding the device except infrastructure holders, the broker's own readers, the job
-    and ``stopped`` (:func:`_stop_device_users`'s groups and pids, spec 03 I96). Blocking (/proc reads), no event loop: the watch thread
-    calls it directly, :func:`_kill_device_holders` from a worker thread. ``journal`` replaces the synchronous append of
-    a killed check's owed pass (the watch passes the detached writer). Returns ``(killed, survivors)``. Never raises."""
+    """SIGKILL every process holding the device except infrastructure holders, the broker's own readers, the job and
+    ``stopped`` (:func:`_stop_device_users`'s groups and pids, spec 03 I96). Blocking (/proc reads), no event loop:
+    the watch thread calls it directly, :func:`_kill_device_holders` from a worker thread. ``journal`` replaces the
+    synchronous append of a killed check's owed pass (the watch passes the detached writer). Returns ``(killed,
+    survivors)``. Never raises."""
     killed = []
     survivors = []
     try:

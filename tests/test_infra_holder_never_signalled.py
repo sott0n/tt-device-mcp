@@ -2,11 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 """A root telemetry server in a container cgroup holds the device for as long as the node is up. It is
-infrastructure: no gate waits on it and no reset, reclaim or escalation path signals it (spec 04 I6).
-
-These tests use only the staged /proc tree and the public seams, so they run unchanged against the
-tree before the fix, where a holder in a container's cgroup is a tenant and the escalation's holder
-scan kills it."""
+infrastructure: no gate waits on it and no reset, reclaim or escalation path signals it (spec 04 I6)."""
 
 import os
 
