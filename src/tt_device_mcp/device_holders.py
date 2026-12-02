@@ -53,6 +53,14 @@ SCOPE_PROC_DIR = "/proc"
 # Comma-separated uids or user names that count as tenants even below MIN_TENANT_UID: a service
 # account that runs device work outside the broker too.
 TENANT_UIDS_ENV = "TT_DEVICE_MCP_TENANT_UIDS"
+# Executables that are infrastructure even inside a container cgroup: a telemetry server run as a cluster DaemonSet holds
+# the device for as long as the node is up, in a container scope the broker did not start. Running in a container no
+# longer makes it a tenant, so with a uid below MIN_TENANT_UID it holds no gate, reset or job and is never signalled.
+# Names in INFRA_HOLDERS_ENV add to these; none removes one.
+INFRA_HOLDER_EXES = frozenset({"tt_telemetry_server"})
+INFRA_HOLDERS_ENV = "TT_DEVICE_MCP_INFRA_HOLDERS"
+# /proc/<pid>/comm is cut to 15 characters, so the fallback compares names cut the same way.
+_COMM_LEN = 15
 
 
 @dataclass(frozen=True)
@@ -85,6 +93,29 @@ def in_container(pid: int) -> bool:
         p in CONTAINER_CGROUP_PARENTS or (p.endswith(".scope") and p.startswith(CONTAINER_SCOPE_PREFIXES))
         for p in _cgroup_parts(pid)
     )
+
+
+def is_infra_holder(pid: int) -> bool:
+    """True when ``pid`` runs one of INFRA_HOLDER_EXES or a name in INFRA_HOLDERS_ENV: the basename of its exe link, or,
+    only when that is unreadable (another uid's process without privilege), its comm, which the kernel cuts to 15
+    characters. Whether it still counts as a tenant in a broker scope is ``is_tenant``'s call: ``scoped`` wins."""
+    names = set(INFRA_HOLDER_EXES)
+    names.update(n for n in (part.strip() for part in os.environ.get(INFRA_HOLDERS_ENV, "").split(",")) if n)
+    try:
+        return os.path.basename(os.readlink(f"{SCOPE_PROC_DIR}/{pid}/exe")).removesuffix(" (deleted)") in names
+    except OSError:
+        pass
+    try:
+        with open(f"{SCOPE_PROC_DIR}/{pid}/comm") as f:
+            comm = f.read().strip()
+    except OSError:
+        return False
+    return comm in {n[:_COMM_LEN] for n in names}
+
+
+def holder_in_container(pid: int) -> bool:
+    """``in_container`` for a holder: an infrastructure holder (``is_infra_holder``) in a container cgroup is not tenant work."""
+    return in_container(pid) and not is_infra_holder(pid)
 
 
 def _cgroup_parts(pid: int) -> list[str]:
@@ -313,7 +344,7 @@ def _scan_from_driver_pids(pids: "set[int]", complete: bool) -> HolderScan:
                 pid,
             )
             continue
-        scan.holders.append(DeviceHolder(pid=pid, uid=uid, scoped=in_broker_scope(pid), contained=in_container(pid)))
+        scan.holders.append(DeviceHolder(pid=pid, uid=uid, scoped=in_broker_scope(pid), contained=holder_in_container(pid)))
     return scan
 
 
@@ -395,7 +426,7 @@ def _scan_by_walking_proc() -> HolderScan:
                 scan.mark_incomplete(f"holder pid {pid} exited before its owner was read", pid)
                 continue
             scan.holders.append(
-                DeviceHolder(pid=pid, uid=uid, scoped=in_broker_scope(pid), contained=in_container(pid))
+                DeviceHolder(pid=pid, uid=uid, scoped=in_broker_scope(pid), contained=holder_in_container(pid))
             )
 
     if blocked:

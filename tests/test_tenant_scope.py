@@ -348,3 +348,127 @@ def test_a_container_blocks_resets_until_the_bound_whose_ladder_clears_it(monkey
     )
     assert srv._bound_tenant_holds(False) is True
     assert srv._bound_tenant_holds(True) is False
+
+
+# ------------------------------------------------------------------ infrastructure holders in a container
+
+POD_CGROUP = "0::/kubepods.slice/kubepods-pod1.slice/cri-containerd-3f2a9c.scope\n"
+
+
+def _stage_exe(root, pid, name, comm=None):
+    """A staged /proc/<pid>: an exe link (None leaves it unreadable) and a comm."""
+    d = root / str(pid)
+    d.mkdir(parents=True, exist_ok=True)
+    if name is not None:
+        os.symlink(f"/tt-telemetry/build/bin/{name}", d / "exe")
+    (d / "comm").write_text((comm if comm is not None else (name or "")[:15]) + "\n")
+
+
+@pytest.fixture
+def driver_scan(tmp_path, monkeypatch, scope_proc):
+    """enumerate_device_holders() over a driver record naming the pids given to the returned callable."""
+
+    def scan(*pids, uid=0):
+        d = tmp_path / "driver"
+        (d / "0").mkdir(parents=True, exist_ok=True)
+        (d / "0" / "pids").write_text("".join(f"{p}\n" for p in pids))
+        monkeypatch.setattr(dh, "DRIVER_PROC_DIR", str(d))
+        monkeypatch.setattr(dh, "_proc_uid", lambda pid: uid)
+        monkeypatch.setattr(dh, "_process_holds_device", lambda pid: True)
+        return dh.enumerate_device_holders()
+
+    return scan
+
+
+def test_a_telemetry_server_with_a_tenant_uid_is_still_a_tenant(scope_proc, driver_scan):
+    """The exemption is from the container rule only: the uid rules still apply."""
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    assert [dh.is_tenant(h) for h in driver_scan(4242, uid=1000).holders] == [True]
+
+
+def test_a_contained_telemetry_server_is_not_a_tenant(scope_proc, driver_scan):
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    scan = driver_scan(4242)
+    assert dh.in_container(4242) is True
+    assert [h.contained for h in scan.holders] == [False]
+    assert scan.foreign_holders(None) == []
+    assert dh.evaluate_reset_gate(None, scan).allowed is True
+
+
+def test_a_contained_telemetry_server_is_found_by_comm_when_exe_is_unreadable(scope_proc, driver_scan):
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, None, comm="tt_telemetry_se")  # the kernel's 15-character cut
+    assert driver_scan(4242).foreign_holders(None) == []
+
+
+def test_another_contained_root_process_is_still_a_tenant(scope_proc, driver_scan):
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "python3")
+    _stage_cgroup(scope_proc, 4343, POD_CGROUP)
+    _stage_exe(scope_proc, 4343, "tt_telemetry_server_x")  # a longer name is not the default's
+    _stage_cgroup(scope_proc, 4444, POD_CGROUP)  # no exe, no comm: unknown reads as a tenant
+    scan = driver_scan(4242, 4343, 4444)
+    assert [h.pid for h in scan.foreign_holders(None)] == [4242, 4343, 4444]
+
+
+def test_a_telemetry_server_in_a_broker_scope_is_still_a_tenant(scope_proc, driver_scan):
+    _stage_cgroup(scope_proc, 4242, "0::/system.slice/ttdev-job-859.scope\n")
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    scan = driver_scan(4242)
+    assert [h.scoped for h in scan.holders] == [True]
+    assert [h.pid for h in scan.foreign_holders(None)] == [4242]
+    # Inside a broker scope and a container at once: the scope still decides.
+    _stage_cgroup(scope_proc, 4242, "0::/system.slice/docker-3f2a9c.scope/ttdev-job-859.scope\n")
+    assert [h.pid for h in driver_scan(4242).foreign_holders(None)] == [4242]
+
+
+def test_infra_holders_env_adds_a_name_and_never_removes_the_default(monkeypatch, scope_proc, driver_scan):
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "node_exporter")
+    _stage_cgroup(scope_proc, 4343, POD_CGROUP)
+    _stage_exe(scope_proc, 4343, "tt_telemetry_server")
+    assert [h.pid for h in driver_scan(4242, 4343).foreign_holders(None)] == [4242]
+    monkeypatch.setenv(dh.INFRA_HOLDERS_ENV, " node_exporter, ,other")
+    assert driver_scan(4242, 4343).foreign_holders(None) == []
+    monkeypatch.setenv(dh.INFRA_HOLDERS_ENV, "other")  # naming something else drops nothing
+    assert [h.pid for h in driver_scan(4242, 4343).foreign_holders(None)] == [4242]
+
+
+def test_reclaim_never_signals_a_contained_telemetry_server(scope_proc, driver_scan):
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    scan = driver_scan(4242)
+    signals = []
+    res = dh.reclaim_foreign_holders(
+        grace_sec=0,
+        kill=lambda pid, sig: signals.append((pid, sig)),
+        sleep=lambda _: None,
+        rescan=lambda: scan,
+        read_starttime=lambda pid: "fixed",
+        getpgid=lambda pid: pid,
+    )
+    assert signals == [] and res.signalled == [] and res.survivors == []
+
+
+@pytest.mark.asyncio
+async def test_the_post_job_gate_releases_beside_a_contained_telemetry_server(monkeypatch, scope_proc, driver_scan):
+    """With only the telemetry server holding the device, the post-job gate opens no foreign-holder hold and goes on to
+    the device probe, as it does with no holder at all."""
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    scan = driver_scan(4242)
+    monkeypatch.setattr(srv, "enumerate_device_holders", lambda: scan)
+    monkeypatch.setattr(srv, "_reaped_leftover_reason", lambda scan: "")
+    monkeypatch.setattr(srv, "_log_foreign_holder_identities", lambda *a: pytest.fail("no holder to name"))
+    read = []
+
+    def present():
+        read.append(True)
+        raise RuntimeError("device read reached")
+
+    monkeypatch.setattr(srv, "_present_chip_indices", present)
+    with pytest.raises(RuntimeError, match="device read reached"):
+        await srv._device_health_gate(None, phase="post-job", run_fabric=True)
+    assert read and srv.fsm.state is srv.ServerState.HEALTHY
