@@ -4786,11 +4786,13 @@ def log_rung_inventory() -> None:
         (
             "forced-escalation",
             _force_escalate_enabled() and not _mesh_reset_off(),
-            "TT_DEVICE_MCP_MESH_RESET_OFF=1 — no forced ladder at or past the 10-min hold bound; the "
-            "hold stays until a full health check passes (spec 04 I76)"
-            if _mesh_reset_off()
-            else "TT_DEVICE_MCP_FORCE_ESCALATE=0 — below the 10-min hold bound only; the bound's ladder and "
-            "host rung (spec 04 I76) ignore it",
+            (
+                "TT_DEVICE_MCP_MESH_RESET_OFF=1 — no forced ladder at or past the 10-min hold bound; the "
+                "hold stays until a full health check passes (spec 04 I76)"
+                if _mesh_reset_off()
+                else "TT_DEVICE_MCP_FORCE_ESCALATE=0 — below the 10-min hold bound only; the bound's ladder and "
+                "host rung (spec 04 I76) ignore it"
+            ),
         ),
         (
             "mesh-reset",
