@@ -5225,16 +5225,17 @@ def _post_kill_job_left(job: dict) -> dict:
 
 
 def _post_kill_blocking_holders(scan) -> list:
-    """Spec 03 I89: the device holders the post-kill reset waits on, each with its verdict; never the broker's own. A
-    pid the driver names that the scan could not attribute (root reads an exited process's fd table as empty) and a
-    holder that is a zombie are ruled on by the pre-reset scan's rules (spec 04 I92, ``classify_gap_pids``): an exited
-    zombie whose file is open nowhere else, by a complete walk, holds nothing; a zombie with a live holding thread or
-    unknown threads, a live or unreadable gap pid, and an exited zombie the walk cannot clear all hold."""
+    """Spec 03 I89: the device holders the post-kill reset waits on, each with its verdict; never the broker's own
+    or an infrastructure holder. A pid the driver names that the scan could not attribute (root reads an exited
+    process's fd table as empty) and a holder that is a zombie are ruled on by the pre-reset scan's rules (spec 04
+    I92, ``classify_gap_pids``): an exited zombie whose file is open nowhere else, by a complete walk, holds nothing;
+    a zombie with a live holding thread or unknown threads, a live or unreadable gap pid, and an exited zombie the
+    walk cannot clear all hold."""
 
     def _ours(pid: int) -> bool:
         return pid == os.getpid() or is_broker_internal(pid) or in_broker_scope(pid, (RESET_SCOPE_PREFIX,))
 
-    held = [h.pid for h in scan.holders if not _ours(h.pid)]
+    held = [h.pid for h in scan.holders if not _ours(h.pid) and not h.infra]
     zombie_held = [pid for pid in held if holder_state(pid) in ("Z", "X")]
     gaps = {pid: why for why, pid in pid_gap_rows(scan) if not _ours(pid)}
     v = classify_gap_pids([*gaps, *zombie_held], [h.pid for h in scan.holders], zombie_of=zombie_info)

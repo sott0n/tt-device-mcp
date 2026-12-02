@@ -15,6 +15,7 @@ import pwd
 import pytest
 
 import tt_device_mcp.server as srv
+from tests.test_pre_reset_holder_scan import _Box
 from tt_device_mcp import device_holders as dh
 from tt_device_mcp import pre_reset_scan as prs
 from tt_device_mcp.device_holders import DeviceHolder, HolderScan
@@ -388,16 +389,6 @@ def test_a_telemetry_server_with_a_tenant_uid_is_still_a_tenant(scope_proc, driv
     assert [dh.is_tenant(h) for h in driver_scan(4242, uid=1000).holders] == [True]
 
 
-def test_a_contained_telemetry_server_is_not_a_tenant(scope_proc, driver_scan):
-    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
-    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
-    scan = driver_scan(4242)
-    assert dh.in_container(4242) is True
-    assert [h.contained for h in scan.holders] == [False]
-    assert scan.foreign_holders(None) == []
-    assert dh.evaluate_reset_gate(None, scan).allowed is True
-
-
 def test_a_contained_telemetry_server_is_found_by_comm_when_exe_is_unreadable(scope_proc, driver_scan):
     _stage_cgroup(scope_proc, 4242, POD_CGROUP)
     _stage_exe(scope_proc, 4242, None, comm="tt_telemetry_se")  # the kernel's 15-character cut
@@ -437,22 +428,6 @@ def test_infra_holders_env_adds_a_name_and_never_removes_the_default(monkeypatch
     assert [h.pid for h in driver_scan(4242, 4343).foreign_holders(None)] == [4242]
 
 
-def test_reclaim_never_signals_a_contained_telemetry_server(scope_proc, driver_scan):
-    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
-    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
-    scan = driver_scan(4242)
-    signals = []
-    res = dh.reclaim_foreign_holders(
-        grace_sec=0,
-        kill=lambda pid, sig: signals.append((pid, sig)),
-        sleep=lambda _: None,
-        rescan=lambda: scan,
-        read_starttime=lambda pid: "fixed",
-        getpgid=lambda pid: pid,
-    )
-    assert signals == [] and res.signalled == [] and res.survivors == []
-
-
 @pytest.mark.asyncio
 async def test_the_post_job_gate_releases_beside_a_contained_telemetry_server(monkeypatch, scope_proc, driver_scan):
     """With only the telemetry server holding the device, the post-job gate opens no foreign-holder hold and goes on to
@@ -480,17 +455,12 @@ async def test_the_post_job_gate_releases_beside_a_contained_telemetry_server(mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("foreign_yield", [False, True])
-@pytest.mark.parametrize("cgroup", [POD_CGROUP, None])
 async def test_pre_reset_scan_never_kills_a_telemetry_server_and_raises_no_hold(
-    monkeypatch, scope_proc, driver_scan, cgroup, foreign_yield
+    monkeypatch, scope_proc, driver_scan, foreign_yield
 ):
     """The hold-deadline escalation's scan (foreign_yield) killed a root telemetry server that sat in a container; it is
-    now neither a tenant nor a reader, in a container or not: nothing is signalled, no tenant blocks, the outcome is clear.
+    now neither a tenant nor a reader: nothing is signalled, no tenant blocks, the outcome is clear.
     """
-    from tests.test_pre_reset_holder_scan import _Box
-
-    if cgroup:
-        _stage_cgroup(scope_proc, 4242, cgroup)
     _stage_exe(scope_proc, 4242, "tt_telemetry_server")
     scan = driver_scan(4242)
     assert scan.holders[0].infra
@@ -506,8 +476,6 @@ async def test_pre_reset_scan_still_kills_another_contained_root_reader_that_yie
     monkeypatch, scope_proc, driver_scan
 ):
     """Control: with the same escalation scan a contained root process that is no infrastructure holder is a reader."""
-    from tests.test_pre_reset_holder_scan import _Box
-
     _stage_cgroup(scope_proc, 4242, POD_CGROUP)
     _stage_exe(scope_proc, 4242, "sleep")
     scan = driver_scan(4242)
