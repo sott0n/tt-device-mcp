@@ -609,6 +609,24 @@ def test_the_manual_recovery_check_reads_back_past_a_busy_window_in_auth_log(tmp
     assert "COMMAND=/usr/sbin/reboot" in p.stdout
 
 
+def test_the_manual_recovery_check_ignores_the_cut_first_line_of_a_partial_read(tmp_path, monkeypatch):
+    """The first read ends in the middle of an old reboot line, leaving a bare time of day that reads as
+    a recent stamp; that cut line is never searched."""
+    monkeypatch.setenv("TT_MANUAL_RECOVERY_JOURNALCTL", _journal(tmp_path, []))
+    stamp = (datetime.now() - timedelta(minutes=5)).strftime("%H:%M:%S")
+    cut_line = f"2020-01-01T{stamp} {_SUDO_REBOOT}"
+    old_line = f"2020-01-01T00:00:00 {_SUDO_LS}"
+    recent = f"{_stamp(1)} {_SUDO_LS}"
+    first_read = 4 * 1024 * 1024
+    # The last line is padded so the first read starts just after the date of cut_line, on its time of day.
+    pad = first_read + len("2020-01-01T") - len(cut_line) - len(old_line) - len(recent)
+    log = tmp_path / "auth.log"
+    log.write_text(old_line * 60_000 + cut_line + old_line + recent.rstrip("\n") + " " * pad + "\n")
+    monkeypatch.setenv("TT_MANUAL_RECOVERY_AUTHLOG", str(log))
+    p = subprocess.run(["bash", _CHECK, "30"], capture_output=True, text=True)
+    assert p.returncode == 1, p.stdout
+
+
 def test_the_manual_recovery_check_cannot_answer_on_an_unreadable_journal(tmp_path, monkeypatch):
     monkeypatch.setenv("TT_MANUAL_RECOVERY_JOURNALCTL", _journal(tmp_path, ["Failed to open journal"], rc=1))
     assert subprocess.run(["bash", _CHECK], capture_output=True).returncode == 2

@@ -6,9 +6,9 @@
 # host right now? The broker stands back from its own off-bus power cycle while this says yes.
 #
 # Looks in the sudo journal and in auth.log (TT_MANUAL_RECOVERY_AUTHLOG, default /var/log/auth.log,
-# skipped only when absent; read from its end, as far back as the window) for a sudo-run reboot, poweroff, shutdown, halt, kexec or an ipmitool
-# power action (chassis power cycle/reset/off/on/soft, mc reset, a raw chassis-control or BMC reset)
-# within the last TT_MANUAL_RECOVERY_WINDOW_MIN minutes (default 30). Read-only BMC queries
+# skipped only when absent; read from its end, as far back as the window) for a sudo-run reboot,
+# poweroff, shutdown, halt, kexec or an ipmitool power action (chassis power cycle/reset/off/on/soft,
+# mc reset, a raw chassis-control or BMC reset) within the last TT_MANUAL_RECOVERY_WINDOW_MIN minutes (default 30). Read-only BMC queries
 # (sensor, sdr, fru, chassis power status, dcmi power reading) do not count.
 #
 #   exit 0   an operator recovery was seen (stand back); the matching line is printed
@@ -58,8 +58,8 @@ line_epoch() {
 if [ -z "$hit" ] && [ -e "$authlog" ]; then
     # auth.log can be hundreds of MB and the broker allows this check only a few seconds, so read it
     # from the end: start with a few MB and grow the read until its first whole line is older than the
-    # window (or it is the whole file). A line whose stamp does not parse is skipped. grep exits 1 when
-    # no line matches; above that it could not read the file, which leaves the answer unknown.
+    # window (or it is the whole file). A line whose stamp does not parse is skipped; a failed read
+    # leaves the answer unknown.
     cutoff=$(( $(date +%s) - window * 60 ))
     size="$(stat -c %s "$authlog")" || { echo "auth.log unreadable: $authlog" >&2; exit 2; }
     chunk=$(( 4 * 1024 * 1024 ))
@@ -74,11 +74,9 @@ if [ -z "$hit" ] && [ -e "$authlog" ]; then
         t=""
         chunk=$(( chunk * 4 ))
     done
+    # The first line of a partial read is cut short, so a stamp left in it could read as a recent time.
+    [ "$chunk" -lt "$size" ] && text="${text#*$'\n'}"
     sudo_lines="$(printf '%s\n' "$text" | grep -a 'sudo')"
-    if [ "$?" -gt 1 ]; then
-        echo "auth.log unreadable: $authlog" >&2
-        exit 2
-    fi
     while IFS= read -r line; do
         t="$(line_epoch "$line")" || continue
         [ "$t" -ge "$cutoff" ] && hit="$line"
