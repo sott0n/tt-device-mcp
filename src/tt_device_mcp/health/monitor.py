@@ -1248,9 +1248,7 @@ class HealthMonitor:
         except Exception:  # noqa: BLE001 - telemetry must never fail the check
             return {}
 
-    async def _fabric_check_aer_record(
-        self, before: Optional[dict], *, interrupted: bool = False
-    ) -> None:
+    async def _fabric_check_aer_record(self, before: Optional[dict], *, interrupted: bool = False) -> None:
         """Spec 03 I118: one ``fabric_check_aer`` event per fabric check, whatever its outcome —
         the per-chip AER delta across the run (endpoint AER included) and each chip's
         ``asic_temp_c`` at the start and the end (or abort) of the check. Read-only sysfs telemetry."""
