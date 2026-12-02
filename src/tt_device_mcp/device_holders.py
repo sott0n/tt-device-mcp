@@ -857,11 +857,7 @@ def reclaim_foreign_holders(
     # here, at call time, is what lets tests/conftest.py sandbox the default the same way it
     # already sandboxes `rescan`'s default (`enumerate_device_holders`) and `TT_DEV_DIR`.
     read_starttime = read_starttime or _read_proc_starttime
-    chosen = select or is_tenant
-
-    def wanted(h) -> bool:
-        return chosen(h) and not h.infra  # infrastructure is never signalled, whoever selects
-
+    wanted = select or is_tenant
     own_pid = getpid()
     try:
         own_pgid = getpgid(own_pid)

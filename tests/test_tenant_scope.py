@@ -454,6 +454,22 @@ async def test_the_post_job_gate_releases_beside_a_contained_telemetry_server(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("foreign_yield", [False, True], ids=["operator-reset", "escalation"])
+async def test_the_pre_reset_scan_never_signals_a_contained_telemetry_server(
+    monkeypatch, scope_proc, driver_scan, foreign_yield
+):
+    """The hold-deadline escalation scans with foreign_yield: it killed the telemetry server, then reset."""
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    box = _Box(monkeypatch, driver_scan(4242).holders)
+    monkeypatch.setattr(prs, "is_tenant", dh.is_tenant)
+    result = await box.run(tenants_block=True, foreign_yield=foreign_yield)
+    assert box.sent == {}
+    assert result.killed == [] and result.tenants == []
+    assert result.outcome == "clear" and result.refusal() == ""
+
+
+@pytest.mark.asyncio
 async def test_pre_reset_scan_still_kills_another_contained_root_reader_that_yields(
     monkeypatch, scope_proc, driver_scan
 ):
@@ -482,3 +498,18 @@ async def test_the_dead_chip_kill_and_stop_skip_a_telemetry_server(monkeypatch, 
     killed, _ = srv._signal_device_holders("chip 3 left the bus")
     assert [s["pid"] for s in stopped] == [4343] and [k["pid"] for k in killed] == [4343]
     assert {pid for pid, _ in sent} == {4343}
+
+
+def test_the_in_flight_reader_cut_and_the_dead_chip_refusal_record_skip_a_telemetry_server(
+    monkeypatch, scope_proc, driver_scan
+):
+    _stage_cgroup(scope_proc, 4242, POD_CGROUP)
+    _stage_exe(scope_proc, 4242, "tt_telemetry_server")
+    scan = driver_scan(4242)
+    assert [srv._inflight_reader(h) for h in scan.holders] == [False]
+    monkeypatch.setattr(srv, "enumerate_device_holders", lambda: scan)
+    monkeypatch.setattr(srv, "_read_proc_starttime", lambda pid: "fixed")
+    monkeypatch.setattr(srv, "current_process", None)
+    assert srv._find_inflight_readers() == ([], True)
+    assert srv._note_dead_kill_refused("chip dead", [0]) == []
+    assert srv._kill_refused_pids == {}
