@@ -121,6 +121,7 @@ async def test_the_gate_rung_log_does_not_say_a_refused_reset_is_running(monkeyp
     text = "\n".join(lines)
     assert ("resetting device:" in text) is (not off)
     assert ("reset refused: mesh resets are off by host config" in text) is off
+    assert text.count("reset refused:") == int(off)
 
 
 @pytest.mark.parametrize("off", [False, True])

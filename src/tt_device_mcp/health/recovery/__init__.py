@@ -39,7 +39,7 @@ from tt_device_mcp.health.monitors.heartbeat import (
 from tt_device_mcp.health.pci_writer import PCI_WRITER, PciWedged
 from tt_device_mcp.health.post_reset import FABRIC_DEBT
 from tt_device_mcp.health.recovery import base as _base
-from tt_device_mcp.health.recovery import ipmi_guard, pcie_guard
+from tt_device_mcp.health.recovery import pcie_guard
 from tt_device_mcp.health.recovery.base import (
     RESET_COOLDOWN_SEC,
     RecoveryMechanism,
@@ -1152,7 +1152,7 @@ class Recovery(ABC):
 
         # With the host's mesh-reset switch on, the funnel refuses this argv and logs why: saying a
         # reset is running first would be false.
-        if not (_base.mesh_reset_off() and ipmi_guard.is_mesh_reset(argv)):
+        if not _base.mesh_reset_refused(argv):
             log(f"resetting device: {' '.join(argv)}  ({expected} device(s); ~30-60s, restart-safe)")
         health_event("reset_begin", argv=argv, expected_chips=expected)
         prior_reset_monotonic = self.mechanism.last_reset_monotonic
@@ -1171,7 +1171,6 @@ class Recovery(ABC):
             # reset settles is settled: the cooldown clock goes back, a kill-reset debt or a spent
             # dispatch reset stays owed, and the hold stays for the 10-min ladder (I76).
             self.mechanism.last_reset_monotonic = prior_reset_monotonic
-            log(out)
             health_event("reset_refused", argv=argv, detail=out)
             metrics.stage_fired("smi_reset", "blocked")
             return False

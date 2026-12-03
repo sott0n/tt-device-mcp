@@ -566,16 +566,13 @@ _SUDO_LS = "host sudo:   ops : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/
 _SUDO_REBOOT = "host sudo:   ops : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/sbin/reboot\n"
 
 
-_HUGE_AUTH_LOG_MB = 50
-
-
 @pytest.fixture(scope="module")
 def old_auth_log(tmp_path_factory):
     """50 MB of sudo lines from two days ago, with an old reboot among them."""
     path = tmp_path_factory.mktemp("authlog") / "old.log"
     block = (f"{_stamp(2 * 24 * 60)} {_SUDO_LS}" * 4000 + f"{_stamp(2 * 24 * 60)} {_SUDO_REBOOT}").encode()
     with open(path, "wb") as f:
-        for _ in range(_HUGE_AUTH_LOG_MB * 1024 * 1024 // len(block)):
+        for _ in range(50 * 1024 * 1024 // len(block)):
             f.write(block)
     return path
 
