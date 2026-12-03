@@ -111,6 +111,41 @@ async def test_the_gate_rung_runs_no_mesh_reset_when_off(monkeypatch, tmp_path, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("off", [False, True])
+async def test_the_gate_rung_log_does_not_say_a_refused_reset_is_running(monkeypatch, tmp_path, clear_job_state, off):
+    _order, _events, _counters, _launched = _real_funnel(monkeypatch, tmp_path)
+    _switch(monkeypatch, off)
+    lines = []
+    await srv.galaxy_recovery._fire_gate_rung(
+        "post-job", galaxy.STAGE_SMI_RESET, [GONE], 32, lines.append, ev=None, beats=dict(SHORT)
+    )
+    text = "\n".join(lines)
+    assert ("resetting device:" in text) is (not off)
+    assert ("reset refused: mesh resets are off by host config" in text) is off
+
+
+@pytest.mark.parametrize("off", [False, True])
+@pytest.mark.parametrize("off_bus", [0, 3])
+def test_the_power_cycle_required_log_names_a_drop_only_when_chips_are_off_the_bus(
+    monkeypatch, tmp_path, clear_job_state, off, off_bus
+):
+    _rig(monkeypatch, tmp_path, held_min=11)
+    _switch(monkeypatch, off)
+    lines = []
+    srv.galaxy_recovery._emit_reset_unrecoverable_power_cycle_required(
+        lines.append, off_bus, 32, regressed=False, context="gate/post-job"
+    )
+    text = "\n".join(lines)
+    assert "stays HELD" in text
+    if off and off_bus == 0:
+        assert "no-reset full check with fabric decides the lift" in text
+        assert "power cycle" not in text.lower() and "AUTO_POWER_CYCLE" not in text
+    else:
+        assert f"{off_bus}/32 chip(s) off the PCIe bus [gate/post-job]" in text
+        assert "TT_DEVICE_MCP_AUTO_POWER_CYCLE=1" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("off", [False, True])
 async def test_the_hold_deadline_escalation_runs_no_mesh_reset_when_off(monkeypatch, tmp_path, clear_job_state, off):
     _order, _events, _counters, launched = _real_funnel(monkeypatch, tmp_path)
     _switch(monkeypatch, off)

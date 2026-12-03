@@ -12,7 +12,6 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -567,34 +566,50 @@ _SUDO_LS = "host sudo:   ops : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/
 _SUDO_REBOOT = "host sudo:   ops : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/sbin/reboot\n"
 
 
+_HUGE_AUTH_LOG_MB = 50
+
+
 @pytest.fixture(scope="module")
 def old_auth_log(tmp_path_factory):
-    """200 MB of sudo lines from two days ago, with an old reboot among them."""
+    """50 MB of sudo lines from two days ago, with an old reboot among them."""
     path = tmp_path_factory.mktemp("authlog") / "old.log"
     block = (f"{_stamp(2 * 24 * 60)} {_SUDO_LS}" * 4000 + f"{_stamp(2 * 24 * 60)} {_SUDO_REBOOT}").encode()
     with open(path, "wb") as f:
-        for _ in range(200 * 1024 * 1024 // len(block)):
+        for _ in range(_HUGE_AUTH_LOG_MB * 1024 * 1024 // len(block)):
             f.write(block)
     return path
 
 
 @pytest.mark.parametrize("reboot_ago_min, rc", [(5, 0), (90, 1)], ids=["recent-reboot", "old-reboot"])
-def test_the_manual_recovery_check_stays_fast_on_a_huge_auth_log(
+def test_the_manual_recovery_check_reads_only_the_end_of_a_huge_auth_log(
     tmp_path, monkeypatch, old_auth_log, reboot_ago_min, rc
 ):
     """The broker stops waiting for the check after a few seconds, so a host whose auth.log is hundreds
-    of MB must not be read whole, and the answer must stay what a whole read gives."""
+    of MB must not be read whole, and the answer must stay what a whole read gives. Counts the bytes the
+    check asks `tail` for rather than timing it, so a loaded machine cannot flake it."""
     monkeypatch.setenv("TT_MANUAL_RECOVERY_JOURNALCTL", _journal(tmp_path, []))
-    log = tmp_path / "auth.log"
-    shutil.copyfile(old_auth_log, log)
-    with open(log, "a") as f:
-        f.write(f"{_stamp(reboot_ago_min)} {_SUDO_REBOOT}{_stamp(1)} {_SUDO_LS}")
-    monkeypatch.setenv("TT_MANUAL_RECOVERY_AUTHLOG", str(log))
-    t0 = time.monotonic()
-    p = subprocess.run(["bash", _CHECK, "30"], capture_output=True, text=True)
-    elapsed = time.monotonic() - t0
+    spy = tmp_path / "bin" / "tail"
+    spy.parent.mkdir()
+    spy.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> {tmp_path}/tail-args\nexec {shutil.which("tail")} "$@"\n')
+    spy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{spy.parent}:{os.environ['PATH']}")
+    size = old_auth_log.stat().st_size
+    try:
+        with open(old_auth_log, "a") as f:
+            f.write(f"{_stamp(reboot_ago_min)} {_SUDO_REBOOT}{_stamp(1)} {_SUDO_LS}")
+        monkeypatch.setenv("TT_MANUAL_RECOVERY_AUTHLOG", str(old_auth_log))
+        p = subprocess.run(["bash", _CHECK, "30"], capture_output=True, text=True)
+    finally:
+        os.truncate(old_auth_log, size)
     assert p.returncode == rc, p.stderr
-    assert elapsed < 4, f"the check took {elapsed:.1f}s on a {log.stat().st_size >> 20} MB auth.log"
+    chunks = [
+        int(a[a.index("-c") + 1])
+        for a in map(str.split, (tmp_path / "tail-args").read_text().splitlines())
+        if "-c" in a
+    ]
+    assert (
+        chunks and max(chunks) < size // 4
+    ), f"the check read {max(chunks, default=0)} bytes of a {size} byte auth.log"
 
 
 def test_the_manual_recovery_check_reads_back_past_a_busy_window_in_auth_log(tmp_path, monkeypatch):
