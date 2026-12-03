@@ -392,7 +392,9 @@ def test_a_telemetry_server_with_a_tenant_uid_is_still_a_tenant(scope_proc, driv
 def test_a_contained_telemetry_server_is_found_by_comm_when_exe_is_unreadable(scope_proc, driver_scan):
     _stage_cgroup(scope_proc, 4242, POD_CGROUP)
     _stage_exe(scope_proc, 4242, None, comm="tt_telemetry_se")  # the kernel's 15-character cut
-    assert driver_scan(4242).foreign_holders(None) == []
+    scan = driver_scan(4242)
+    assert scan.foreign_holders(None) == []
+    assert dh.evaluate_reset_gate(None, scan).allowed is True
 
 
 def test_another_contained_root_process_is_still_a_tenant(scope_proc, driver_scan):
@@ -500,13 +502,24 @@ async def test_the_dead_chip_kill_and_stop_skip_a_telemetry_server(monkeypatch, 
     assert {pid for pid, _ in sent} == {4343}
 
 
-def test_the_in_flight_reader_cut_and_the_dead_chip_refusal_record_skip_a_telemetry_server(
-    monkeypatch, scope_proc, driver_scan
-):
+def test_no_reclaim_and_no_dead_chip_refusal_record_signals_a_telemetry_server(monkeypatch, scope_proc, driver_scan):
+    """Both reclaim callers: the default tenant rule and the in-flight cut's selector."""
     _stage_cgroup(scope_proc, 4242, POD_CGROUP)
     _stage_exe(scope_proc, 4242, "tt_telemetry_server")
     scan = driver_scan(4242)
-    assert [srv._inflight_reader(h) for h in scan.holders] == [False]
+    signals = []
+    for select in (None, srv._inflight_reader):
+        res = dh.reclaim_foreign_holders(
+            grace_sec=0,
+            select=select,
+            kill=lambda pid, sig: signals.append((pid, sig)),
+            sleep=lambda _: None,
+            rescan=lambda: scan,
+            read_starttime=lambda pid: "fixed",
+            getpgid=lambda pid: pid,
+        )
+        assert res.signalled == [] and res.survivors == []
+    assert signals == []
     monkeypatch.setattr(srv, "enumerate_device_holders", lambda: scan)
     monkeypatch.setattr(srv, "_read_proc_starttime", lambda pid: "fixed")
     monkeypatch.setattr(srv, "current_process", None)

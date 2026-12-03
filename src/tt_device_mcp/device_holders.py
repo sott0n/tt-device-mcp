@@ -833,18 +833,18 @@ def reclaim_foreign_holders(
 ) -> ReclaimResult:
     """Signal every tenant process still holding the device, then re-scan.
 
-    ``select`` replaces the tenant rule for the targets (and the survivors reported): a caller that must also clear
-    infrastructure, such as the in-flight cut of spec 03 I83, says so itself. This process and its group stay excluded
-    either way.
+    ``select`` replaces the tenant rule for the targets (and the survivors reported) and decides alone: a caller that
+    must also clear root holders, such as the in-flight cut of spec 03 I83, says so itself and leaves out ``infra``
+    holders itself. This process and its group stay excluded either way.
 
     This does NOT relax the reset gate: it removes the tenant so the gate's ordinary rule (04 I6/I7) passes on its own.
     A survivor or a blind re-scan leaves the gate's fail-closed refusal exactly where it was — nothing here may be read
     as license to reset over a holder. Only a caller with the authority to declare the allocation over may run it (spec
     05).
 
-    Two exclusions are structural, enforced here regardless of what the scan reports: infrastructure (a holder
-    `is_tenant` does not count: it survives a board reset and is not a competing tenant), and this process itself along
-    with its own process group (a defensive belt in case a scan or a uid check upstream ever miscounted the broker as a
+    The default rule leaves out infrastructure (a holder `is_tenant` does not count: it survives a board reset and is
+    not a competing tenant). One exclusion is structural, enforced here regardless of what the scan reports: this
+    process itself along with its own process group (a defensive belt in case a scan or a uid check upstream ever miscounted the broker as a
     holder — the caller already runs as this process, so signalling it would be self-inflicted). Neither the uid floor
     nor self-exclusion has any notion of "a job the broker submitted" — a broker-owned job runs as its submitter's uid
     under privsep and looks like any other tenant holder here. Keeping this reclaim off a live broker job is the
