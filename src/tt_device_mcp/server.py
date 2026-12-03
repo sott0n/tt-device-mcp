@@ -4977,8 +4977,6 @@ def _fold_rung_outcome(outcome: str, log) -> None:
         log("the rung left the fabric unverified (77), not failed — holding; re-checks continue")
         return
     if outcome == OUTCOME_TERMINAL and mesh_reset_off() and not _offbus_hold_open():
-        # Spec 04 I76: with the mesh reset off the full ladder cannot run, so a TERMINAL is no failed ladder. DOWN is
-        # rechecked only for an off-bus cause, so the hold stays RECOVERING for the idle recheck of the full check.
         log("a TERMINAL rung with the mesh reset off by host config — holding; the full check re-runs while held")
         return
     fsm.on_outcome(outcome)
