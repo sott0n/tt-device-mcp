@@ -1324,9 +1324,24 @@ async def test_a_debt_inside_a_failed_resets_cooldown_is_skipped_with_no_wait(ki
     monkeypatch.setattr(srv.recovery_mechanism, "last_reset_failed", True)
     monkeypatch.setattr(srv.recovery_mechanism, "last_reset_monotonic", srv._kill_reset_owed_at - 1.0)
     assert srv.recovery_mechanism.cooling() and srv._kill_reset_debt()
-    started = srv.time.monotonic()
+    # Every wait the gate asks for, on the loop or in a worker thread: a wall-clock bound fails on a loaded host.
+    waits = []
+    sleep, thread_sleep = asyncio.sleep, time.sleep
+
+    async def recorded_sleep(delay, *a, **k):
+        if delay > 0:
+            waits.append(delay)
+        return await sleep(delay, *a, **k)
+
+    def recorded_thread_sleep(delay):
+        if delay > 0:
+            waits.append(delay)
+        thread_sleep(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", recorded_sleep)
+    monkeypatch.setattr(time, "sleep", recorded_thread_sleep)
     await _gate()
-    assert srv.time.monotonic() - started < 2.0, "the skip adds no wait"
+    assert waits == [], "the skip adds no wait"
     assert "kill_reset_skipped" in killed["events"] and "kill_mesh_reset" not in killed["events"]
     assert killed["resets"] == [], "no reset inside the cooldown"
     assert killed["fabric"] and killed["fabric"][0] == 0, "the dirty exit's full check ran instead"
