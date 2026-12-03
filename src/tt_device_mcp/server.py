@@ -4785,19 +4785,15 @@ def log_rung_inventory() -> None:
         ),
         (
             "forced-escalation",
-            _force_escalate_enabled() and not _mesh_reset_off(),
+            _force_escalate_enabled() and not mesh_reset_off(),
             (
-                "TT_DEVICE_MCP_MESH_RESET_OFF=1 — no forced ladder at or past the 10-min hold bound; the "
-                "hold stays until a full health check passes (spec 04 I76)"
-                if _mesh_reset_off()
+                "TT_DEVICE_MCP_MESH_RESET_OFF=1 — no tt-smi Galaxy tray reset runs from any path, so no forced "
+                "ladder at or past the 10-min hold bound; the hold stays until a full health check passes "
+                "(spec 04 I76)"
+                if mesh_reset_off()
                 else "TT_DEVICE_MCP_FORCE_ESCALATE=0 — below the 10-min hold bound only; the bound's ladder and "
                 "host rung (spec 04 I76) ignore it"
             ),
-        ),
-        (
-            "mesh-reset",
-            not _mesh_reset_off(),
-            "TT_DEVICE_MCP_MESH_RESET_OFF=1 — no tt-smi Galaxy tray reset runs from any path (spec 04 I76)",
         ),
         # The host rung has two distinct OFF causes and the inventory must name the right one: an
         # operator who armed a rung the process cannot execute would otherwise read their own "=0"
@@ -4861,7 +4857,7 @@ _DISPROVEN_LIFT_NOTE = (
 def _hold_escalation_note(off_bus: int = 0) -> str:
     """What happens next to a hold, stated only as far as it is armed (spec 03 I55): a message that
     promises an escalation the host switched off sends the operator to wait for nothing."""
-    if _mesh_reset_off():
+    if mesh_reset_off():
         # Spec 04 I76: the host config turned the bound's forced ladder off; only a passing full check lifts.
         return (
             f"The forced ladder at the {max(1, round(_stuck_hold_ceiling_sec() / 60))}-min hold bound is OFF by "
@@ -6375,7 +6371,7 @@ def _mesh_reset_off_recheck_armed(*, under_lock: bool = False) -> bool:
     """A held device on a host with the mesh reset off, idle (nothing queued or owed, no device op), every expected chip
     on the bus. A hold the read-only relift already re-verifies (a clean self-heal or fabric hold) is left to it.
     ``under_lock``: the caller holds the device-op lock itself, so its own op is no reason to decline."""
-    if not _mesh_reset_off() or fsm.state is not ServerState.RECOVERING or not _queue_idle():
+    if not mesh_reset_off() or fsm.state is not ServerState.RECOVERING or not _queue_idle():
         return False
     if device_op_active and not under_lock:
         return False
@@ -9413,7 +9409,7 @@ def _hold_next_rung(now_epoch: float) -> Optional[hold_report.RungCandidate]:
         if floor is not None:
             candidates = [c if c.at >= floor else replace(c, at=floor) for c in candidates]
         bound_feed = bound
-        if _mesh_reset_off():
+        if mesh_reset_off():
             # Spec 04 I76: the host's opt-out declines every forced spawn at or past the bound, so no
             # watchdog candidate there is armed (the sampler's own I70 rung is not a spawn: kept).
             cutoff = started + bound_sec
@@ -10028,13 +10024,6 @@ def _force_escalate_enabled() -> bool:
     operator kill-switch. On by default because a hold that outlived the ceiling with no tenant on the
     device must terminate — the alternative is the 21 h silent hold this exists to end."""
     return os.environ.get("TT_DEVICE_MCP_FORCE_ESCALATE", "1").strip() != "0"
-
-
-def _mesh_reset_off() -> bool:
-    """The host config's opt-in that turns off every tt-smi Galaxy tray reset, so no forced ladder at and past the 10-min
-    hold bound either (spec 04 I76). OFF by default and only the exact value 1 sets it. The hold then stays until a
-    full health check, fabric included, passes (spec 03 I78)."""
-    return mesh_reset_off()
 
 
 async def _force_escalate_stuck_hold() -> None:
@@ -10825,7 +10814,7 @@ def _hold_bound_health(now: Optional[datetime] = None) -> Optional[dict]:
         # The one hold past the bound with no deadline of its own: it waits for the tenant to leave.
         out["next_step"] = "tenant_blocked"
         out["blocked_by"] = _describe_bound_blocker(_hold_bound_tenant_blocker)
-    if _mesh_reset_off():
+    if mesh_reset_off():
         # Spec 04 I76: no forced ladder at the bound by host config; the hold waits for a passing full check.
         out["forced_ladder_off"] = True
         if out["next_step"] != "startup_check":
@@ -11023,7 +11012,7 @@ def _maybe_spawn_forced_escalation() -> bool:
     below_bound = _hold_age_now() < _hold_bound_sec()
     if not _force_escalate_enabled() and below_bound:
         return False
-    if _mesh_reset_off() and not below_bound:
+    if mesh_reset_off() and not below_bound:
         return False
     if _host_action_blocks_escalation():
         return False
@@ -12652,7 +12641,7 @@ def _escalate_held_job_past_bound(job: "Job", held_sec: float, bound: float, rea
                 f"watchdog runs the ladder at the {max(1, round(_stuck_hold_ceiling_sec() / 60))}-min hold "
                 f"bound (spec 04 I76)"
             )
-        if _mesh_reset_off() and _hold_age_now() >= _hold_bound_sec():
+        if mesh_reset_off() and _hold_age_now() >= _hold_bound_sec():
             return (
                 "the forced ladder at the hold bound is OFF by host config "
                 "(TT_DEVICE_MCP_MESH_RESET_OFF=1); the device stays held until a full health check passes"
