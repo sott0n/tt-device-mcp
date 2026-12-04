@@ -15861,9 +15861,8 @@ def _deferred_behind_the_job(monkeypatch, job, release_job):
         clock["now"] = t0 + timedelta(seconds=sec)
         srv._note_tenant_gate_verdict(_STARTUP_VERDICT)
         srv._check_hold_deadline(now=clock["now"])
-        while srv._forced_escalation_task is not None and not srv._forced_escalation_task.done():
+        if srv._forced_escalation_task is not None:
             await srv._forced_escalation_task
-        await asyncio.sleep(0)  # let a task the forced ladder spawned run to its first await
 
     async def job_ends():
         job.status = srv.JobStatus.COMPLETED
@@ -15909,7 +15908,9 @@ async def test_replay_a_20_min_readopted_job_then_the_startup_check(monkeypatch,
         assert climbs == ["present-forced"] and cycles == [], "one ladder; its passing check asks for no cycle"
         assert srv.fsm.state is ServerState.HEALTHY
     else:
-        assert climbs == ["present-forced"] and len(cycles) == 1, "one ladder, then one power-cycle request"
+        assert climbs == ["present-forced"] and len(cycles) == 1, (
+            f"one ladder, then one power-cycle request (fsm={srv.fsm.state})"
+        )
 
 
 @pytest.mark.asyncio
