@@ -15806,6 +15806,13 @@ def _arm_unhealed_power_cycle(monkeypatch, healed=False):
         return OUTCOME_WAITING if outcome == OUTCOME_RECOVERED else outcome  # its full check failed
 
     monkeypatch.setattr(srv.galaxy_recovery, "escalate", ladder_then_check)
+
+    async def sweep(*args, **kwargs):  # the last-chance sweep ran and the mesh still fails its check
+        return False
+
+    # The real sweep reads the host with real threads and real clocks; under load it can answer None ("could not
+    # run", the rung stays pending to the next tick) and move the power-cycle request past the tick the test reads.
+    monkeypatch.setattr(srv.galaxy_recovery, "_settle_and_verify_before_host_rung", sweep)
     return cycles
 
 
@@ -15901,7 +15908,9 @@ async def test_replay_a_20_min_readopted_job_then_the_startup_check(monkeypatch,
         assert climbs == ["present-forced"] and cycles == [], "one ladder; its passing check asks for no cycle"
         assert srv.fsm.state is ServerState.HEALTHY
     else:
-        assert climbs == ["present-forced"] and len(cycles) == 1, "one ladder, then one power-cycle request"
+        assert (
+            climbs == ["present-forced"] and len(cycles) == 1
+        ), f"one ladder, then one power-cycle request (fsm={srv.fsm.state})"
 
 
 @pytest.mark.asyncio
@@ -16124,6 +16133,16 @@ async def test_the_startup_verify_report_never_hides_or_delays_the_10min_hold_bo
         monkeypatch.setattr(srv, "_startup_verify_view", lambda: None)
     gate_heals["on"] = False
     cycles = []
+    # The startup gate is held at its hugepage wait until the test lets it go, so the "verifying"
+    # read below never races the real task's scope poll.
+    hugepages, at_hugepages = asyncio.Event(), asyncio.Event()
+
+    async def hugepages_later():
+        at_hugepages.set()
+        await hugepages.wait()
+        return True
+
+    monkeypatch.setattr(srv, "_await_startup_hugepages", hugepages_later)
 
     async def power_cycle(log, reason):
         cycles.append(reason)
@@ -16160,9 +16179,11 @@ async def test_the_startup_verify_report_never_hides_or_delays_the_10min_hold_bo
     assert climbs == [] and cycles == []
     job.status = srv.JobStatus.COMPLETED
     srv.readopted_scopes.pop(job.id, None)  # its scope ended: only the startup gate is left to run
+    await at_hugepages.wait()
     await tick(ceiling + 6)
     health(ceiling + 6, "verifying")
     assert climbs == [] and cycles == []
+    hugepages.set()
     await release_job()
     assert len(gate_calls) == 1 and srv.fsm.state is ServerState.RECOVERING
 
