@@ -15898,10 +15898,14 @@ async def test_replay_a_20_min_readopted_job_then_the_startup_check(monkeypatch,
     if check == "passes":
         assert srv.fsm.state is ServerState.HEALTHY and climbs == [] and cycles == []
     elif check == "fails":
-        assert climbs == ["present-forced"] and cycles == [], "one ladder; its passing check asks for no cycle"
+        state = f"climbs={climbs} cycles={len(cycles)} fsm={srv.fsm.state}"
+        assert (
+            climbs == ["present-forced"] and cycles == []
+        ), f"one ladder; its passing check asks for no cycle: {state}"
         assert srv.fsm.state is ServerState.HEALTHY
     else:
-        assert climbs == ["present-forced"] and len(cycles) == 1, "one ladder, then one power-cycle request"
+        state = f"climbs={climbs} cycles={len(cycles)} fsm={srv.fsm.state}"
+        assert climbs == ["present-forced"] and len(cycles) == 1, f"one ladder, then one power-cycle request: {state}"
 
 
 @pytest.mark.asyncio
