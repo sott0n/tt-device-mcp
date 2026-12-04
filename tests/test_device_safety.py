@@ -15806,6 +15806,13 @@ def _arm_unhealed_power_cycle(monkeypatch, healed=False):
         return OUTCOME_WAITING if outcome == OUTCOME_RECOVERED else outcome  # its full check failed
 
     monkeypatch.setattr(srv.galaxy_recovery, "escalate", ladder_then_check)
+
+    async def sweep(*args, **kwargs):  # the last-chance sweep ran and the mesh still fails its check
+        return False
+
+    # The real sweep reads the host with real threads and real clocks; under load it can answer None ("could not
+    # run", the rung stays pending to the next tick) and move the power-cycle request past the tick the test reads.
+    monkeypatch.setattr(srv.galaxy_recovery, "_settle_and_verify_before_host_rung", sweep)
     return cycles
 
 
@@ -15854,8 +15861,9 @@ def _deferred_behind_the_job(monkeypatch, job, release_job):
         clock["now"] = t0 + timedelta(seconds=sec)
         srv._note_tenant_gate_verdict(_STARTUP_VERDICT)
         srv._check_hold_deadline(now=clock["now"])
-        if srv._forced_escalation_task is not None:
+        while srv._forced_escalation_task is not None and not srv._forced_escalation_task.done():
             await srv._forced_escalation_task
+        await asyncio.sleep(0)  # let a task the forced ladder spawned run to its first await
 
     async def job_ends():
         job.status = srv.JobStatus.COMPLETED
