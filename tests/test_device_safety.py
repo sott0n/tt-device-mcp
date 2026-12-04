@@ -16124,6 +16124,16 @@ async def test_the_startup_verify_report_never_hides_or_delays_the_10min_hold_bo
         monkeypatch.setattr(srv, "_startup_verify_view", lambda: None)
     gate_heals["on"] = False
     cycles = []
+    # The startup gate is held at its hugepage wait until the test lets it go, so the "verifying"
+    # read below never races the real task's scope poll.
+    hugepages, at_hugepages = asyncio.Event(), asyncio.Event()
+
+    async def hugepages_later():
+        at_hugepages.set()
+        await hugepages.wait()
+        return True
+
+    monkeypatch.setattr(srv, "_await_startup_hugepages", hugepages_later)
 
     async def power_cycle(log, reason):
         cycles.append(reason)
@@ -16160,9 +16170,11 @@ async def test_the_startup_verify_report_never_hides_or_delays_the_10min_hold_bo
     assert climbs == [] and cycles == []
     job.status = srv.JobStatus.COMPLETED
     srv.readopted_scopes.pop(job.id, None)  # its scope ended: only the startup gate is left to run
+    await at_hugepages.wait()
     await tick(ceiling + 6)
     health(ceiling + 6, "verifying")
     assert climbs == [] and cycles == []
+    hugepages.set()
     await release_job()
     assert len(gate_calls) == 1 and srv.fsm.state is ServerState.RECOVERING
 
