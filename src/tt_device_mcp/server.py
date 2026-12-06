@@ -7622,7 +7622,8 @@ async def _journal_power_cycle_foreign_holders(reason: str) -> None:
 
 # The pre-job gate's dispatch proof runs on a tenant's critical path, so it is the minimal
 # single-kernel program, not the fabric check's dispatch probes. Those open every chip, 7-14s a
-# run; paying that per job is the cost this gate exists to avoid. add_2_integers_in_compute enqueues one compute kernel — the cheapest proof a kernel runs.
+# run; paying that per job is the cost this gate exists to avoid. add_2_integers_in_compute
+# enqueues one compute kernel — the cheapest proof a kernel runs.
 DISPATCH_PROBE_BIN = os.environ.get(
     "TT_DEVICE_MCP_DISPATCH_BIN",
     "/opt/tt-device-broker/validator/current/build/programming_examples/metal_example_add_2_integers_in_compute",

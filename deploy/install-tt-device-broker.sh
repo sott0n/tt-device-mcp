@@ -176,7 +176,7 @@ validator_built() {
         && [ -x "$cur/build/programming_examples/metal_example_add_2_integers_in_compute" ] \
         && { [ -z "$FABRIC_DESCRIPTOR" ] || [ -f "$FABRIC_DESCRIPTOR" ]; }
 }
-if [ ! -e "$R/validator/current" ] && ! validator_built; then
+if [ ! -e "$R/validator/current" ]; then
     echo "==> build the pinned fabric validator before the broker starts (first install: can take tens of minutes)"
     systemctl start tt-device-fabric-validator.service \
         || { echo "install: fabric validator build failed — broker NOT started. Check: journalctl -u tt-device-fabric-validator -e" >&2; exit 1; }

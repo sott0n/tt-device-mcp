@@ -157,7 +157,9 @@ def test_the_trays_share_one_cap(tmp_path):
     assert f"without a verdict on tray {sorted(bdfs)[1]}" in r.stderr
 
 
-@pytest.mark.parametrize("split", [[1, 1, 1, 1], [4], [2]], ids=["4-bridges-of-1", "one-bridge-of-4", "n300"])
+@pytest.mark.parametrize(
+    "split", [[1, 1, 1, 1], [4], [2]], ids=["4-bridges-of-1", "one-bridge-of-4", "one-bridge-of-2"]
+)
 def test_any_machine_size_gets_one_whole_mesh_run(tmp_path, split):
     """The probe test opens whatever mesh the machine has, so a box of any size gets one run over
     every chip, with the probe's own test named, and passes on its OK line."""

@@ -413,7 +413,7 @@ case "$drc" in
     # uutils timeout (Ubuntu 26.04 and later) kills only the probe and exits 124.
     124|137) save_to_last "$DOUT"
          log "dispatch probe last output: $(grep -vE '^\s*$' "$DOUT" | sed -n '$p' | cut -c1-160)"
-         cannot_check "dispatch probe hit its ${DTMO}s cap without a verdict${where} (typical is 14s)" ;;
+         cannot_check "dispatch probe hit its ${DTMO}s cap without a verdict${where} (typical is 7-14s)" ;;
     # Exit 0 without the test's OK line: the test was skipped or not found, so nothing was measured.
     200) save_to_last "$DOUT"
          cannot_check "dispatch probe ran no test: $MESH_TEST did not report OK (skipped or not found)" ;;
